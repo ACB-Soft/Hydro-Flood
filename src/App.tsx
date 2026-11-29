@@ -600,12 +600,12 @@ export default function App() {
       const coords = parseKmlCoordinates(text);
       if (coords.length >= 2) {
         setRiverKml({ name: file.name, coords });
-        setSourceWgs(coords[0]);
       } else {
         alert("KML dosyasında geçerli çizgi/koordinat verisi bulunamadı.");
       }
     };
     reader.readAsText(file);
+    e.target.value = '';
   };
 
   const handleSourceKmlUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -624,6 +624,7 @@ export default function App() {
       }
     };
     reader.readAsText(file);
+    e.target.value = '';
   };
 
   const handleAreaKmlUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -641,9 +642,12 @@ export default function App() {
       }
     };
     reader.readAsText(file);
+    e.target.value = '';
   };
 
   const handleMapClick = (lat: number, lon: number) => {
+    setSourceKmlName(null);
+    setSourceWgs([lat, lon]);
     if (!dem) return;
     try {
       const projected = proj4('EPSG:4326', selectedCRS.def, [lon, lat]);
@@ -652,7 +656,6 @@ export default function App() {
       
       if (x >= 0 && x < dem.width && y >= 0 && y < dem.height) {
         setParams(prev => ({ ...prev, sourceX: x, sourceY: y }));
-        setSourceWgs([lat, lon]);
       }
     } catch (e) {
       console.error("Map click projection failed", e);

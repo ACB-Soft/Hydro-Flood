@@ -46,7 +46,12 @@ import {
   RotateCcw,
   MapPin,
   Scissors,
-  Box
+  Box,
+  Lock,
+  Crosshair,
+  Mountain,
+  Waves,
+  PenTool
 } from 'lucide-react';
 import { MapContainer, TileLayer, ImageOverlay, Polyline, Polygon, CircleMarker, Popup, Tooltip, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -101,6 +106,9 @@ import { MapAutoCenter } from './MapHelpers';
 import ManningLibraryModal from './ManningLibraryModal';
 import { CrossSectionManagerModal } from './CrossSectionManagerModal';
 import { HydrographSourceModal, HydrographSourceCoord } from './HydrographSourceModal';
+import { parseHydrographPointKML } from '../utils/hydrographFetcher';
+import { VectorDrawLayer, VectorDrawMode, VectorDrawToolbar } from './VectorDrawLayer';
+import { buildPolylineKmlFile, computePolygonAreaM2, computePolylineLengthM, formatDistanceMeters } from '../utils/kmlDrawing';
 import Terrain3DView from './Terrain3DView';
 
 interface OneDAnalysisProps {
@@ -286,6 +294,78 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
   const [isHydrographSourceModalOpen, setIsHydrographSourceModalOpen] = useState<boolean>(false);
   const [isSelectingHydrographLocationOnMap, setIsSelectingHydrographLocationOnMap] = useState<boolean>(false);
   const [hydrographSourcePoint, setHydrographSourcePoint] = useState<HydrographSourceCoord | null>(null);
+  const [hydrographSourceError, setHydrographSourceError] = useState<string | null>(null);
+  const [returnToHydrographModalOnPick, setReturnToHydrographModalOnPick] = useState<boolean>(false);
+  const [vectorDrawMode, setVectorDrawMode] = useState<VectorDrawMode>('none');
+  const [draftDrawCoords, setDraftDrawCoords] = useState<[number, number][]>([]);
+
+  const hasAnyKml = Boolean(studyAreaKml || centerlineFile || centerlineCoords.length > 0 || hydrographSourcePoint);
+
+  const handleToggleDrawMode = (target: 'area' | 'river') => {
+    if (vectorDrawMode === target) {
+      setVectorDrawMode('none');
+      setDraftDrawCoords([]);
+      return;
+    }
+    setIsSelectingHydrographLocationOnMap(false);
+    setIsSelectingLocationOnMap(false);
+    setReturnToHydrographModalOnPick(false);
+    setVectorDrawMode(target);
+    setDraftDrawCoords([]);
+    setRightPanelTab('map');
+    setMapDimension('2d');
+    setMobileTab('preview');
+    setIsFileOpened(true);
+  };
+
+  const handleCompleteVectorDraw = () => {
+    if (vectorDrawMode === 'area' && draftDrawCoords.length >= 3) {
+      const areaM2 = computePolygonAreaM2(draftDrawCoords);
+      setStudyAreaError(null);
+      setStudyAreaKml({
+        name: 'Haritadan Çizilen İnceleme Alanı',
+        polygons: [draftDrawCoords],
+        areaM2,
+        areaHa: areaM2 / 10000,
+      });
+      setShowStudyAreaLayer(true);
+      setVectorDrawMode('none');
+      setDraftDrawCoords([]);
+      setIsFileOpened(true);
+    } else if (vectorDrawMode === 'river' && draftDrawCoords.length >= 2) {
+      const file = buildPolylineKmlFile(draftDrawCoords, 'Haritadan Çizilen Dere Ekseni');
+      setCenterlineFile(file);
+      setOriginalCenterlineFile(file);
+      setCenterlineCoords(draftDrawCoords);
+      setOriginalCenterlineCoords(draftDrawCoords);
+      setDetectedThalwegCoords([]);
+      setThalwegResult(null);
+      setUseDetectedThalweg(false);
+      if (sections.length > 0) {
+        const updated = calibrateSectionsWithCenterline(
+          sections,
+          draftDrawCoords,
+          crossSectionMode === 'manual'
+        );
+        setSections(updated);
+        setOriginalSections(updated);
+      }
+      setVectorDrawMode('none');
+      setDraftDrawCoords([]);
+      setIsFileOpened(true);
+    }
+  };
+
+  const drawMetricText = useMemo(() => {
+    if (vectorDrawMode === 'area' && draftDrawCoords.length >= 3) {
+      const ha = computePolygonAreaM2(draftDrawCoords) / 10000;
+      return `${ha.toFixed(2)} ha`;
+    }
+    if (vectorDrawMode === 'river' && draftDrawCoords.length >= 2) {
+      return formatDistanceMeters(computePolylineLengthM(draftDrawCoords));
+    }
+    return '';
+  }, [vectorDrawMode, draftDrawCoords]);
 
   // Computed topographic bed slope from cross sections (uses main channel bed)
   const detectedBedSlope = useMemo(() => {
@@ -394,13 +474,15 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
 
   // Handle Centerline KML Upload
   const handleCenterlineUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
+    const inputEl = e.target;
+    if (inputEl.files && inputEl.files[0]) {
+      const file = inputEl.files[0];
       setCenterlineFile(file);
       setOriginalCenterlineFile(file);
       setDetectedThalwegCoords([]);
       setThalwegResult(null);
       setUseDetectedThalweg(false);
+      setIsFileOpened(true);
       try {
         const coords = await parseKMLCoordinates(file);
         setCenterlineCoords(coords);
@@ -416,6 +498,8 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
         }
       } catch (err) {
         console.error("KML koordinatları okunamadı:", err);
+      } finally {
+        inputEl.value = '';
       }
     }
   };
@@ -448,6 +532,35 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
     setStudyAreaKml(null);
     setStudyAreaError(null);
     setClipFloodToStudyArea(false);
+  };
+
+  const handleClearCenterline = () => {
+    setCenterlineFile(null);
+    setOriginalCenterlineFile(null);
+    setCenterlineCoords([]);
+    setOriginalCenterlineCoords([]);
+    setDetectedThalwegCoords([]);
+    setThalwegResult(null);
+    setUseDetectedThalweg(false);
+  };
+
+  const handleStep1SourceKmlUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setHydrographSourceError(null);
+    try {
+      const parsed = await parseHydrographPointKML(file);
+      setHydrographSourcePoint({
+        lat: Number(parsed.lat.toFixed(6)),
+        lon: Number(parsed.lon.toFixed(6)),
+        label: parsed.label || file.name.replace(/\.kml$/i, ''),
+      });
+      setIsFileOpened(true);
+    } catch (err: any) {
+      setHydrographSourceError(err?.message || 'Kaynak nokta KML dosyası okunamadı.');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   // Detect True River Thalweg (Yatak Tabanı) from DEM strictly within detected stream bed
@@ -1754,15 +1867,20 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
     setIsStructureModalOpen(true);
   };
 
-  // Interactive Map Click Handler for Automated Hydrograph Source Point
+  // Interactive Map Click Handler for Source Point / Automated Hydrograph
   const handleMapHydrographLocationSelected = (lat: number, lon: number) => {
+    setHydrographSourceError(null);
     setHydrographSourcePoint({
       lat: Number(lat.toFixed(6)),
       lon: Number(lon.toFixed(6)),
       label: 'Haritadan Seçilen Nokta',
     });
     setIsSelectingHydrographLocationOnMap(false);
-    setIsHydrographSourceModalOpen(true);
+    setIsFileOpened(true);
+    if (returnToHydrographModalOnPick) {
+      setReturnToHydrographModalOnPick(false);
+      setIsHydrographSourceModalOpen(true);
+    }
   };
 
   // Save Edited Structure
@@ -4657,231 +4775,158 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                 mobileTab === 'controls' ? 'flex' : 'hidden lg:flex'
               }`}
             >
-              {/* 1. DEM SEÇİMİ */}
-              <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2 shrink-0">
-                <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between">
+              {/* 1. KML VEKTÖR VERİLERİ (İnceleme Alanı, Dere Ekseni, Kaynak Nokta) */}
+              <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2.5 shrink-0">
+                <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between gap-2">
                   <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
-                    <FileText size={14} className="text-cyan-700" />
-                    <span>1. Dem Seçimi</span>
+                    <MapPin size={14} className="text-cyan-700" />
+                    <span>1. KML Vektör Verileri</span>
                   </h2>
-                  {demFile && (
-                    <span className="text-[9px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-full border border-emerald-300 flex items-center gap-0.5">
-                      <CheckCircle2 size={10} />
-                      Yüklendi
-                    </span>
-                  )}
-                </div>
-
-                {/* DEM File Input */}
-                <div>
-                  {demFile ? (
-                    <div className="bg-emerald-50 border border-emerald-200 p-2 rounded-xl flex items-center justify-between gap-2">
-                      <div className="space-y-0.5 overflow-hidden">
-                        <div className="flex items-center gap-1.5">
-                          <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                          <span className="font-bold text-slate-900 text-xs truncate">{demFile.name}</span>
-                        </div>
-                        <p className="text-[10px] text-slate-600 truncate">
-                          {(demFile.size / (1024 * 1024)).toFixed(2)} MB • GeoTIFF Raster
-                        </p>
-                      </div>
-                      <label className="px-2 py-1 bg-white hover:bg-slate-100 text-slate-800 rounded-lg text-[10px] font-bold cursor-pointer border border-slate-300 shrink-0 transition-all shadow-sm">
-                        Değiştir
-                        <input
-                          type="file"
-                          accept=".tif,.tiff,.asc"
-                          onChange={(e) => {
-                            if (e.target.files?.[0]) setDemFile(e.target.files[0]);
-                          }}
-                          className="hidden"
-                        />
-                      </label>
-                    </div>
-                  ) : (
-                    <label className="flex items-center justify-between gap-2 p-2 border border-dashed border-slate-300 rounded-xl hover:bg-slate-100 transition-all cursor-pointer bg-slate-50 group">
-                      <div className="flex items-center gap-2 overflow-hidden">
-                        <div className="p-1 bg-cyan-100 text-cyan-800 rounded-lg group-hover:scale-105 transition-transform shrink-0">
-                          <Download size={14} />
-                        </div>
-                        <span className="font-bold text-xs text-slate-800 truncate">DEM Dosyası Seçin (.tif)</span>
-                      </div>
-                      <span className="px-2 py-0.5 bg-cyan-700 text-white rounded-lg text-[10px] font-bold shrink-0 shadow-sm">
-                        Gözat
-                      </span>
-                      <input
-                        type="file"
-                        accept=".tif,.tiff,.asc"
-                        onChange={(e) => {
-                          if (e.target.files?.[0]) setDemFile(e.target.files[0]);
-                        }}
-                        className="hidden"
-                      />
-                    </label>
-                  )}
-                </div>
-              </section>
-
-              {/* 2. KOORDİNAT SİSTEMİ SEÇİMİ */}
-              <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2 shrink-0">
-                <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between">
-                  <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
-                    <Compass size={14} className="text-cyan-700" />
-                    <span>2. Koordinat Sistemi Seçimi</span>
-                  </h2>
-                  <span className="text-[9px] font-mono font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200">
-                    {selectedCRS.code}
+                  <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                    {[studyAreaKml, centerlineFile || centerlineCoords.length > 0, hydrographSourcePoint].filter(Boolean).length}/3 yüklü
                   </span>
                 </div>
 
-                <div>
-                  <div className="relative">
-                    <select
-                      value={selectedCRS.code}
-                      onChange={(e) => {
-                        const found = CRS_LIST.find(c => c.code === e.target.value);
-                        if (found) setSelectedCRS(found);
-                      }}
-                      className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-cyan-600 appearance-none cursor-pointer transition-all pr-7 shadow-sm"
-                    >
-                      <optgroup label="TUREF / TM (3° - Türkiye)">
-                        {CRS_LIST.filter(c => c.code.startsWith('EPSG:525')).map(crs => (
-                          <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
-                            {crs.code} - {crs.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="ED50 / TM (3° - Türkiye)">
-                        {CRS_LIST.filter(c => c.code.startsWith('EPSG:522')).map(crs => (
-                          <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
-                            {crs.code} - {crs.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="WGS 84 / UTM (6° - Türkiye & Bölgesel)">
-                        {CRS_LIST.filter(c => ['EPSG:32635', 'EPSG:32636', 'EPSG:32637', 'EPSG:32638'].includes(c.code)).map(crs => (
-                          <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
-                            {crs.code} - {crs.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="ED50 / UTM (6° - Türkiye & Bölgesel)">
-                        {CRS_LIST.filter(c => ['EPSG:23035', 'EPSG:23036', 'EPSG:23037', 'EPSG:23038'].includes(c.code)).map(crs => (
-                          <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
-                            {crs.code} - {crs.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="Global & Standartlar">
-                        {CRS_LIST.filter(c => ['EPSG:4326', 'EPSG:3857'].includes(c.code)).map(crs => (
-                          <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
-                            {crs.code} - {crs.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    </select>
-                  </div>
-                </div>
-              </section>
-
-              {/* 3. DERE EKSENİ & İNCELEME ALANI SEÇİMİ */}
-              <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2.5 shrink-0">
-                <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between">
-                  <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
-                    <SplitSquareVertical size={14} className="text-cyan-700" />
-                    <span>3. Dere Ekseni & İnceleme Alanı</span>
-                  </h2>
-                  <div className="flex items-center gap-1">
-                    {centerlineFile && (
-                      <span className="text-[9px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-full border border-emerald-300 flex items-center gap-0.5">
-                        <CheckCircle2 size={10} />
-                        {centerlineCoords.length} Nokta
-                      </span>
-                    )}
-                    {studyAreaKml && (
-                      <span className="text-[9px] font-bold bg-teal-100 text-teal-800 px-1.5 py-0.5 rounded-full border border-teal-300 flex items-center gap-0.5 font-mono tabular-nums">
-                        <MapPin size={9} />
-                        {studyAreaKml.areaHa.toFixed(1)} ha
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* River Centerline KML Input */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[10px] font-bold text-slate-700">
-                      Nehir Merkez Hattı (KML):
-                    </label>
-                    {centerlineFile && demFile && (
+                {/* 1A. İnceleme Alanı (Poligon) */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold text-slate-700">İnceleme Alanı (Poligon)</span>
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleDetectThalwegCenterline(40)}
-                        disabled={isDetectingThalweg}
-                        className="text-[10px] font-bold text-cyan-700 hover:text-cyan-900 flex items-center gap-1 bg-cyan-50 hover:bg-cyan-100 px-1.5 py-0.5 rounded-md border border-cyan-200 cursor-pointer transition-colors"
-                        title={
-                          (leftBankCoords.length >= 2 && rightBankCoords.length >= 2) || sections.length >= 2
-                            ? "Tespit edilen dere yatağı (Sol-Sağ Şev Üstü) içerisinde en derin tabanı (thalweg) tarar"
-                            : "Dere yatağı şev kırıkları içerisinde en derin yatak tabanını (thalweg) tarar"
-                        }
+                        onClick={() => handleToggleDrawMode('area')}
+                        className={`text-[10px] font-bold flex items-center gap-1 px-2 py-0.5 rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                          vectorDrawMode === 'area'
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white hover:bg-slate-100 text-emerald-800 border-slate-300'
+                        }`}
+                        title="Harita üzerinde poligon çizerek inceleme alanını belirle"
                       >
-                        {isDetectingThalweg ? (
-                          <>
-                            <RefreshCw size={11} className="animate-spin text-cyan-700" />
-                            <span>Dere Yatağı Taranıyor...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Wand2 size={11} className="text-cyan-700" />
-                            <span>DEM'den Gerçek Ekseni Bul</span>
-                          </>
-                        )}
+                        <PenTool size={10} />
+                        <span>{vectorDrawMode === 'area' ? 'Çizim Aktif' : 'Haritadan Çiz'}</span>
                       </button>
-                    )}
+                      {studyAreaKml && (
+                        <button
+                          type="button"
+                          onClick={handleClearStudyArea}
+                          className="text-[10px] text-rose-600 hover:text-rose-800 font-semibold flex items-center gap-0.5 cursor-pointer"
+                          title="İnceleme alanını kaldır"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <label className={`flex items-center justify-between gap-2 p-2 border rounded-xl cursor-pointer transition-colors ${
+                    studyAreaKml
+                      ? 'bg-emerald-50/70 border-emerald-300'
+                      : 'bg-slate-50 border-dashed border-slate-300 hover:bg-slate-100'
+                  }`}>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileText size={14} className={studyAreaKml ? 'text-emerald-700 shrink-0' : 'text-slate-500 shrink-0'} />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 truncate">
+                          {studyAreaKml ? studyAreaKml.name : 'İnceleme Alanı KML Yükle'}
+                        </div>
+                        <div className="text-[10px] text-slate-500 font-mono tabular-nums truncate">
+                          {studyAreaKml
+                            ? `${studyAreaKml.polygons.length} Poligon · ${studyAreaKml.areaHa.toFixed(2)} ha`
+                            : 'KML yükleyin veya haritadan çizin'}
+                        </div>
+                      </div>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold shrink-0 ${
+                      studyAreaKml ? 'bg-white border border-slate-300 text-slate-800' : 'bg-cyan-700 text-white'
+                    }`}>
+                      {studyAreaKml ? 'Değiştir' : 'Gözat'}
+                    </span>
+                    <input type="file" accept=".kml" onChange={handleStudyAreaUpload} className="hidden" />
+                  </label>
+                  {studyAreaError && (
+                    <div className="text-[10px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2 py-1 flex items-center gap-1">
+                      <AlertCircle size={11} className="shrink-0" />
+                      <span>{studyAreaError}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* 1B. Dere Ekseni (Çizgi) */}
+                <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold text-slate-700">Dere Ekseni (Çizgi)</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleDrawMode('river')}
+                        className={`text-[10px] font-bold flex items-center gap-1 px-2 py-0.5 rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                          vectorDrawMode === 'river'
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white hover:bg-slate-100 text-blue-800 border-slate-300'
+                        }`}
+                        title="Harita üzerinde çizgi çizerek dere eksenini belirle"
+                      >
+                        <PenTool size={10} />
+                        <span>{vectorDrawMode === 'river' ? 'Çizim Aktif' : 'Haritadan Çiz'}</span>
+                      </button>
+                      {centerlineFile && (
+                        <button
+                          type="button"
+                          onClick={handleClearCenterline}
+                          className="text-[10px] text-rose-600 hover:text-rose-800 font-semibold flex items-center gap-0.5 cursor-pointer"
+                          title="Dere eksenini kaldır"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {centerlineFile ? (
-                    <div className="bg-blue-50 border border-blue-200 p-2.5 rounded-xl space-y-2">
+                    <div className="bg-blue-50/70 border border-blue-300 p-2 rounded-xl space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <div className="space-y-0.5 overflow-hidden">
-                          <div className="flex items-center gap-1.5">
-                            <CheckCircle2 size={13} className="text-blue-600 shrink-0" />
-                            <span className="font-bold text-slate-900 text-xs truncate">
-                              {useDetectedThalweg ? '🌊 ' + centerlineFile.name : centerlineFile.name}
-                            </span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Waves size={14} className="text-blue-700 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 truncate">
+                              {centerlineFile.name === 'cizilen_dere_ekseni.kml' ? 'Haritadan Çizilen Dere Ekseni' : centerlineFile.name}
+                            </div>
+                            <div className="text-[10px] text-blue-800 font-mono tabular-nums truncate">
+                              {centerlineCoords.length} nokta · {formatDistanceMeters(computePolylineLengthM(centerlineCoords))}{useDetectedThalweg ? ' · DEM Thalweg' : ''}
+                            </div>
                           </div>
-                          <p className="text-[10px] text-blue-700 truncate flex items-center gap-1.5">
-                            <span>{centerlineCoords.length} Nokta Akış Aksı</span>
-                            {useDetectedThalweg && (
-                              <span className="bg-cyan-200/80 text-cyan-950 font-bold px-1.5 py-0.2 rounded text-[9px]">
-                                DEM Thalweg Aktif
-                              </span>
-                            )}
-                          </p>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <label className="px-2 py-1 bg-white hover:bg-slate-100 text-slate-800 rounded-lg text-[10px] font-bold cursor-pointer border border-slate-300 transition-all shadow-sm">
-                            Değiştir
-                            <input type="file" accept=".kml" onChange={handleCenterlineUpload} className="hidden" />
-                          </label>
-                        </div>
+                        <label className="px-2 py-0.5 bg-white hover:bg-slate-100 text-slate-800 rounded-lg text-[10px] font-bold cursor-pointer border border-slate-300 shrink-0">
+                          Değiştir
+                          <input type="file" accept=".kml" onChange={handleCenterlineUpload} className="hidden" />
+                        </label>
                       </div>
 
-                      {/* DEM Thalweg Detection Status & Switch Card */}
                       {thalwegResult && (
                         <div className="bg-white/95 border border-cyan-200 rounded-lg p-2 text-[10px] space-y-1.5 shadow-2xs">
-                          <div className="flex items-center justify-between border-b border-cyan-100 pb-1">
+                          <div className="flex items-center justify-between gap-1 border-b border-cyan-100 pb-1">
                             <span className="font-bold text-cyan-900 flex items-center gap-1">
                               <Sparkles size={11} className="text-cyan-600" />
-                              DEM Yatak Tabanı (Thalweg) Tespiti
+                              DEM Yatak Tabanı (Thalweg)
                             </span>
                             <div className="flex items-center gap-1">
+                              {demFile && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDetectThalwegCenterline(40)}
+                                  disabled={isDetectingThalweg}
+                                  className="px-1.5 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-bold cursor-pointer transition-colors text-[9px]"
+                                  title="DEM yatak tabanını yeniden tara"
+                                >
+                                  {isDetectingThalweg ? '...' : 'Yenile'}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={handleDownloadThalwegKML}
                                 className="px-1.5 py-0.5 bg-cyan-100 hover:bg-cyan-200 text-cyan-900 rounded font-bold cursor-pointer transition-colors text-[9px]"
                                 title="Tespit edilen gerçek ekseni KML olarak indir"
                               >
-                                📥 KML İndir
+                                KML İndir
                               </button>
                             </div>
                           </div>
@@ -4890,21 +4935,21 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                             {thalwegResult.method}
                           </p>
 
-                          <div className="grid grid-cols-3 gap-1 text-center py-0.5">
+                          <div className="grid grid-cols-3 gap-1 text-center py-0.5 font-mono tabular-nums">
                             <div className="bg-slate-50 p-1 rounded border border-slate-200/60">
-                              <span className="text-slate-500 block text-[9px]">Ortalama Kayma</span>
+                              <span className="text-slate-500 block text-[9px] font-sans">Ort. Kayma</span>
                               <span className="font-bold text-slate-800 text-[11px]">
                                 {thalwegResult.totalShiftDistance} m
                               </span>
                             </div>
                             <div className="bg-slate-50 p-1 rounded border border-slate-200/60">
-                              <span className="text-slate-500 block text-[9px]">Maks. Taban Farkı</span>
+                              <span className="text-slate-500 block text-[9px] font-sans">Maks. Fark</span>
                               <span className="font-bold text-slate-800 text-[11px]">
                                 {thalwegResult.maxShiftDistance} m
                               </span>
                             </div>
                             <div className="bg-cyan-50/70 p-1 rounded border border-cyan-200/60">
-                              <span className="text-cyan-700 block text-[9px]">Taban Derinleşmesi</span>
+                              <span className="text-cyan-700 block text-[9px] font-sans">Derinleşme</span>
                               <span className="font-bold text-cyan-900 text-[11px]">
                                 {thalwegResult.elevationGain > 0 ? `-${thalwegResult.elevationGain} m` : '0 m'}
                               </span>
@@ -4934,20 +4979,17 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                                     : 'bg-white text-slate-700 hover:bg-slate-50'
                                 }`}
                               >
-                                DEM Thalweg (Önerilen)
+                                DEM Thalweg
                               </button>
                             </div>
                           </div>
                         </div>
                       )}
 
-                      {/* Bilgilendirme ve Hızlı Buton (Eğer henüz çalıştırılmadıysa) */}
                       {!thalwegResult && demFile && (
                         <div className="pt-1 border-t border-blue-200/70 flex items-center justify-between gap-2">
                           <span className="text-[9px] text-blue-700 leading-tight">
-                            {(leftBankCoords.length >= 2 && rightBankCoords.length >= 2) || sections.length >= 2
-                              ? 'Tespit edilen dere yatağı (şev üstleri) içinde gerçek taban bulunsun mu?'
-                              : 'Dere yatağı içindeki en derin yatak tabanı tespit edilsin mi?'}
+                            DEM üzerindeki en derin yatak tabanı (thalweg) taransın mı?
                           </span>
                           <button
                             type="button"
@@ -4961,14 +5003,15 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                       )}
                     </div>
                   ) : (
-                    <label className="flex items-center justify-between gap-2 p-2 border border-dashed border-slate-300 rounded-xl hover:bg-slate-100 transition-all cursor-pointer bg-slate-50 group">
-                      <div className="flex items-center gap-2 overflow-hidden">
-                        <div className="p-1 bg-blue-100 text-blue-800 rounded-lg group-hover:scale-105 transition-transform shrink-0">
-                          <SplitSquareVertical size={14} />
+                    <label className="flex items-center justify-between gap-2 p-2 border border-dashed border-slate-300 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer bg-slate-50">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Waves size={14} className="text-slate-500 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 truncate">Dere Ekseni KML Yükle</div>
+                          <div className="text-[10px] text-slate-500 truncate">KML yükleyin veya haritadan çizin</div>
                         </div>
-                        <span className="font-bold text-xs text-slate-800 truncate">Merkez Aks KML Yükle</span>
                       </div>
-                      <span className="px-2 py-0.5 bg-blue-700 text-white rounded-lg text-[10px] font-bold shrink-0 shadow-sm">
+                      <span className="px-2 py-0.5 bg-cyan-700 text-white rounded-lg text-[10px] font-bold shrink-0">
                         Gözat
                       </span>
                       <input type="file" accept=".kml" onChange={handleCenterlineUpload} className="hidden" />
@@ -4976,75 +5019,257 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                   )}
                 </div>
 
-                {/* Study Area (İnceleme Alanı) KML Input */}
-                <div className="pt-2 border-t border-slate-200/80">
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[10px] font-bold text-slate-700 flex items-center gap-1">
-                      <MapPin size={11} className="text-emerald-700" />
-                      <span>İnceleme Alanı Sınırı (KML - Opsiyonel):</span>
-                    </label>
+                {/* 1C. Kaynak Nokta (Nokta KML / Haritadan Seç) */}
+                <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold text-slate-700">Kaynak Nokta (Nokta)</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !isSelectingHydrographLocationOnMap;
+                          setVectorDrawMode('none');
+                          setDraftDrawCoords([]);
+                          setReturnToHydrographModalOnPick(false);
+                          setIsSelectingLocationOnMap(false);
+                          setIsSelectingHydrographLocationOnMap(next);
+                          if (next) {
+                            setRightPanelTab('map');
+                            setMapDimension('2d');
+                            setMobileTab('preview');
+                            setIsFileOpened(true);
+                          }
+                        }}
+                        className={`text-[10px] font-bold flex items-center gap-1 px-2 py-0.5 rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                          isSelectingHydrographLocationOnMap && !returnToHydrographModalOnPick
+                            ? 'bg-cyan-700 text-white border-cyan-700'
+                            : 'bg-white hover:bg-slate-100 text-cyan-800 border-slate-300'
+                        }`}
+                        title="Harita üzerinde tıklayarak kaynak noktasını (GloFAS hedefi) belirle"
+                      >
+                        <Crosshair size={10} />
+                        <span>{isSelectingHydrographLocationOnMap && !returnToHydrographModalOnPick ? 'Seçim Aktif' : 'Haritadan Seç'}</span>
+                      </button>
+                      {hydrographSourcePoint && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHydrographSourcePoint(null);
+                            setHydrographSourceError(null);
+                          }}
+                          className="text-[10px] text-rose-600 hover:text-rose-800 font-semibold flex items-center gap-0.5 cursor-pointer"
+                          title="Kaynak noktasını kaldır"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      )}
+                    </div>
                   </div>
-
-                  {studyAreaKml ? (
-                    <div className="bg-emerald-50 border border-emerald-200 p-2.5 rounded-xl space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="space-y-0.5 overflow-hidden">
-                          <div className="flex items-center gap-1.5">
-                            <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                            <span className="font-bold text-slate-900 text-xs truncate">
-                              {studyAreaKml.name}
-                            </span>
-                          </div>
-                          <p className="text-[10px] text-emerald-800 truncate font-mono tabular-nums">
-                            {studyAreaKml.polygons.length} Poligon • {studyAreaKml.areaHa.toFixed(2)} ha ({Math.round(studyAreaKml.areaM2).toLocaleString()} m²)
-                          </p>
+                  <label className={`flex items-center justify-between gap-2 p-2 border rounded-xl cursor-pointer transition-colors ${
+                    hydrographSourcePoint
+                      ? 'bg-cyan-50/70 border-cyan-300'
+                      : 'bg-slate-50 border-dashed border-slate-300 hover:bg-slate-100'
+                  }`}>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <MapPin size={14} className={hydrographSourcePoint ? 'text-cyan-700 shrink-0' : 'text-slate-500 shrink-0'} />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 truncate">
+                          {hydrographSourcePoint
+                            ? (hydrographSourcePoint.label || 'Kaynak Nokta')
+                            : 'Kaynak Nokta KML Yükle'}
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <label className="px-2 py-1 bg-white hover:bg-slate-100 text-slate-800 rounded-lg text-[10px] font-bold cursor-pointer border border-slate-300 transition-all shadow-sm">
-                            Değiştir
-                            <input type="file" accept=".kml" onChange={handleStudyAreaUpload} className="hidden" />
-                          </label>
-                          <button
-                            type="button"
-                            onClick={handleClearStudyArea}
-                            className="p-1 bg-white hover:bg-red-50 text-red-600 rounded-lg border border-red-200 cursor-pointer transition-colors"
-                            title="İnceleme alanını kaldır"
-                          >
-                            <Trash2 size={12} />
-                          </button>
+                        <div className="text-[10px] text-slate-600 font-mono tabular-nums truncate">
+                          {hydrographSourcePoint
+                            ? `${hydrographSourcePoint.lat.toFixed(5)}°, ${hydrographSourcePoint.lon.toFixed(5)}° · GloFAS hazır`
+                            : 'Nokta KML yükleyin veya haritadan seçin'}
                         </div>
                       </div>
                     </div>
-                  ) : (
-                    <label className="flex items-center justify-between gap-2 p-2 border border-dashed border-emerald-300 rounded-xl hover:bg-emerald-50/70 transition-all cursor-pointer bg-slate-50 group">
-                      <div className="flex items-center gap-2 overflow-hidden">
-                        <div className="p-1 bg-emerald-100 text-emerald-800 rounded-lg group-hover:scale-105 transition-transform shrink-0">
-                          <MapPin size={14} />
-                        </div>
-                        <span className="font-bold text-xs text-slate-800 truncate">İnceleme Alanı KML Yükle</span>
-                      </div>
-                      <span className="px-2 py-0.5 bg-emerald-700 text-white rounded-lg text-[10px] font-bold shrink-0 shadow-sm">
-                        Gözat
-                      </span>
-                      <input type="file" accept=".kml" onChange={handleStudyAreaUpload} className="hidden" />
-                    </label>
-                  )}
-
-                  {studyAreaError && (
-                    <div className="mt-1.5 text-[10px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2 py-1 flex items-center gap-1">
+                    <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold shrink-0 ${
+                      hydrographSourcePoint ? 'bg-white border border-slate-300 text-slate-800' : 'bg-cyan-700 text-white'
+                    }`}>
+                      {hydrographSourcePoint ? 'Değiştir' : 'Gözat'}
+                    </span>
+                    <input type="file" accept=".kml" onChange={handleStep1SourceKmlUpload} className="hidden" />
+                  </label>
+                  {hydrographSourceError && (
+                    <div className="text-[10px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2 py-1 flex items-center gap-1">
                       <AlertCircle size={11} className="shrink-0" />
-                      <span>{studyAreaError}</span>
+                      <span>{hydrographSourceError}</span>
                     </div>
                   )}
                 </div>
               </section>
 
-              {/* 4. ENKESİT ÜRETİMİ & GEOMETRİSİ */}
+              {/* 2. SAYISAL YÜKSEKLİK MODELİ (DEM Verisi, Koordinat Sistemi) — KML yüklenmeden kilitli */}
+              <section className={`rounded-2xl p-3 border shadow-sm space-y-2.5 shrink-0 transition-colors ${
+                hasAnyKml
+                  ? 'bg-white border-slate-300'
+                  : 'bg-slate-50 border-slate-200'
+              }`}>
+                <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                    {hasAnyKml ? (
+                      <Mountain size={14} className="text-cyan-700" />
+                    ) : (
+                      <Lock size={14} className="text-slate-400" />
+                    )}
+                    <span>2. Sayısal Yükseklik Modeli</span>
+                  </h2>
+                  <span className={`text-[10px] font-semibold flex items-center gap-1 ${
+                    !hasAnyKml ? 'text-amber-700' : demFile ? 'text-emerald-700' : 'text-slate-500'
+                  }`}>
+                    {!hasAnyKml ? (
+                      <>
+                        <Lock size={10} />
+                        <span>Kilitli</span>
+                      </>
+                    ) : demFile ? (
+                      <>
+                        <CheckCircle2 size={11} />
+                        <span>DEM Yüklendi</span>
+                      </>
+                    ) : (
+                      <span>Hazır</span>
+                    )}
+                  </span>
+                </div>
+
+                {!hasAnyKml && (
+                  <div className="bg-amber-50/90 border border-amber-200 rounded-xl px-2.5 py-2 text-[11px] text-amber-900 flex items-start gap-2">
+                    <Lock size={13} className="text-amber-700 shrink-0 mt-0.5" />
+                    <span>
+                      DEM verisi ve koordinat sistemini seçmek için önce <strong>1. KML Vektör Verileri</strong> adımından en az bir KML verisi yükleyiniz.
+                    </span>
+                  </div>
+                )}
+
+                <div className={!hasAnyKml ? 'opacity-50 pointer-events-none select-none space-y-2.5' : 'space-y-2.5'}>
+                  {/* DEM File Input */}
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-700 block mb-1">DEM Verisi (.tif, .tiff, .asc):</label>
+                    {demFile ? (
+                      <div className="bg-emerald-50 border border-emerald-200 p-2 rounded-xl flex items-center justify-between gap-2">
+                        <div className="space-y-0.5 overflow-hidden">
+                          <div className="flex items-center gap-1.5">
+                            <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
+                            <span className="font-bold text-slate-900 text-xs truncate">{demFile.name}</span>
+                          </div>
+                          <p className="text-[10px] text-slate-600 font-mono tabular-nums truncate">
+                            {(demFile.size / (1024 * 1024)).toFixed(2)} MB · GeoTIFF Raster
+                          </p>
+                        </div>
+                        <label className="px-2 py-1 bg-white hover:bg-slate-100 text-slate-800 rounded-lg text-[10px] font-bold cursor-pointer border border-slate-300 shrink-0 transition-all shadow-sm">
+                          Değiştir
+                          <input
+                            type="file"
+                            accept=".tif,.tiff,.asc"
+                            disabled={!hasAnyKml}
+                            onChange={(e) => {
+                              if (e.target.files?.[0]) {
+                                setDemFile(e.target.files[0]);
+                                setIsFileOpened(true);
+                              }
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    ) : (
+                      <label className="flex items-center justify-between gap-2 p-2 border border-dashed border-slate-300 rounded-xl hover:bg-slate-100 transition-all cursor-pointer bg-slate-50 group">
+                        <div className="flex items-center gap-2 overflow-hidden">
+                          <div className="p-1 bg-cyan-100 text-cyan-800 rounded-lg group-hover:scale-105 transition-transform shrink-0">
+                            <Download size={14} />
+                          </div>
+                          <span className="font-bold text-xs text-slate-800 truncate">DEM Dosyası Seçin (.tif)</span>
+                        </div>
+                        <span className="px-2 py-0.5 bg-cyan-700 text-white rounded-lg text-[10px] font-bold shrink-0 shadow-sm">
+                          Gözat
+                        </span>
+                        <input
+                          type="file"
+                          accept=".tif,.tiff,.asc"
+                          disabled={!hasAnyKml}
+                          onChange={(e) => {
+                            if (e.target.files?.[0]) {
+                              setDemFile(e.target.files[0]);
+                              setIsFileOpened(true);
+                            }
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  {/* Coordinate System (CRS) */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[10px] font-bold text-slate-700">Koordinat Sistemi (CRS):</label>
+                      <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                        {selectedCRS.code}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <select
+                        value={selectedCRS.code}
+                        disabled={!hasAnyKml}
+                        onChange={(e) => {
+                          const found = CRS_LIST.find(c => c.code === e.target.value);
+                          if (found) setSelectedCRS(found);
+                        }}
+                        className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-cyan-600 appearance-none cursor-pointer transition-all pr-7 shadow-sm disabled:bg-slate-100 disabled:cursor-not-allowed"
+                      >
+                        <optgroup label="TUREF / TM (3° - Türkiye)">
+                          {CRS_LIST.filter(c => c.code.startsWith('EPSG:525')).map(crs => (
+                            <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
+                              {crs.code} - {crs.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="ED50 / TM (3° - Türkiye)">
+                          {CRS_LIST.filter(c => c.code.startsWith('EPSG:522')).map(crs => (
+                            <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
+                              {crs.code} - {crs.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="WGS 84 / UTM (6° - Türkiye & Bölgesel)">
+                          {CRS_LIST.filter(c => ['EPSG:32635', 'EPSG:32636', 'EPSG:32637', 'EPSG:32638'].includes(c.code)).map(crs => (
+                            <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
+                              {crs.code} - {crs.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="ED50 / UTM (6° - Türkiye & Bölgesel)">
+                          {CRS_LIST.filter(c => ['EPSG:23035', 'EPSG:23036', 'EPSG:23037', 'EPSG:23038'].includes(c.code)).map(crs => (
+                            <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
+                              {crs.code} - {crs.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="Global & Standartlar">
+                          {CRS_LIST.filter(c => ['EPSG:4326', 'EPSG:3857'].includes(c.code)).map(crs => (
+                            <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
+                              {crs.code} - {crs.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      </select>
+                      <div className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-slate-600">
+                        <ChevronDown size={13} />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* 3. ENKESİT ÜRETİMİ & GEOMETRİSİ */}
               <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2.5 shrink-0">
                 <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between">
                   <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
                     <Ruler size={14} className="text-cyan-700" />
-                    <span>4. Enkesit Üretimi & Geometrisi</span>
+                    <span>3. Enkesit Üretimi & Geometrisi</span>
                   </h2>
                   {sections.length > 0 && (
                     <span className="text-[9px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-full border border-emerald-300">
@@ -5381,12 +5606,12 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                 </div>
               </section>
 
-              {/* 5. ŞEV ÜSTÜ SEÇİMİ VE PROFİL DÜZENLEME */}
+              {/* 4. ŞEV ÜSTÜ SEÇİMİ VE PROFİL DÜZENLEME */}
               <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2.5 shrink-0">
                 <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between">
                   <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
                     <Activity size={14} className="text-cyan-700" />
-                    <span>5. Şev Üstü Seçimi & Profil Düzenleme</span>
+                    <span>4. Şev Üstü Seçimi & Profil Düzenleme</span>
                   </h2>
                   {demFile && (centerlineFile || centerlineCoords.length > 0) && (
                     <span className="text-[9px] text-cyan-800 font-bold bg-cyan-100 px-1.5 py-0.2 rounded">
@@ -5545,12 +5770,12 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                 )}
               </section>
 
-              {/* 6. PÜRÜZLÜLÜK SEÇİMİ (MANNING n) */}
+              {/* 5. PÜRÜZLÜLÜK SEÇİMİ (MANNING n) */}
               <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2.5 shrink-0">
                 <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between">
                   <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
                     <Droplets size={14} className="text-cyan-700" />
-                    <span>6. Pürüzlülük Seçimi (Manning n)</span>
+                    <span>5. Pürüzlülük Seçimi (Manning n)</span>
                   </h2>
                   <button
                     type="button"
@@ -5612,12 +5837,12 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                 </button>
               </section>
 
-              {/* 7. HİDROLOJİK SINIR ŞARTLARI SEÇİMİ */}
+              {/* 6. HİDROLOJİK SINIR ŞARTLARI SEÇİMİ */}
               <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2.5 shrink-0">
                 <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between">
                   <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
                     <Activity size={14} className="text-cyan-700" />
-                    <span>7. Hidrolojik Sınır Şartları Seçimi</span>
+                    <span>6. Hidrolojik Sınır Şartları Seçimi</span>
                   </h2>
                   {flowMode === 'hydrograph' && hydrographData.length > 0 && (
                     <span className="text-[9px] font-bold bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded-full border border-blue-300">
@@ -6437,7 +6662,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                         resultDisplayMode={resultDisplayMode}
                         onChangeResultDisplayMode={(m) => setResultDisplayMode(m)}
                       />
-                    ) : !isFileOpened && centerlineCoords.length === 0 && sections.length === 0 && !studyAreaKml && !isSelectingHydrographLocationOnMap && !hydrographSourcePoint ? (
+                    ) : !isFileOpened && centerlineCoords.length === 0 && sections.length === 0 && !studyAreaKml && !isSelectingHydrographLocationOnMap && !hydrographSourcePoint && vectorDrawMode === 'none' ? (
                       /* Empty Blueprint State matching Analysis.tsx */
                       <div className="w-full h-full flex flex-col items-center justify-center text-slate-600 gap-3.5 p-6 text-center bg-slate-100 relative select-none">
                         <div
@@ -6450,49 +6675,44 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                         <div className="w-14 h-14 rounded-2xl bg-white border border-slate-300 flex items-center justify-center text-slate-500 shadow-sm z-10">
                           <FileCode size={28} className="text-cyan-700" />
                         </div>
-                        <div className="space-y-1.5 max-w-sm z-10">
+                        <div className="space-y-1.5 max-w-md z-10">
                           <h3 className="text-sm font-bold text-slate-900">1B Hidrodinamik Model Hazır</h3>
                           <p className="text-xs text-slate-600 leading-relaxed">
-                            {demFile ? (
-                              <>
-                                DEM ve Koordinat Sistemi ({selectedCRS.code}) seçildi. Haritada eksen ve enkesitleri görüntülemek için{' '}
-                                <strong className="text-slate-900 font-bold">'Dosyayı Aç'</strong> butonuna basınız.
-                              </>
-                            ) : (
-                              <>
-                                Sol panelden DEM, Koordinat Sistemi ve KML dosyalarını yükleyerek nehir güzergahını ve enkesit
-                                hatlarını haritada inceleyebilirsiniz.
-                              </>
-                            )}
+                            Sol panelin <strong className="text-slate-900 font-bold">1. KML Vektör Verileri</strong> bölümünden KML yükleyebilir veya harita üzerinden doğrudan poligon, çizgi ya da nokta çizebilirsiniz.
                           </p>
                         </div>
-                        {demFile && (
-                          <div className="z-10 mt-1 flex flex-wrap items-center justify-center gap-2">
-                            <button
-                              onClick={() => {
-                                setIsFileOpened(true);
-                                if (sections.length === 0 && (centerlineFile || manualKmlFile)) {
-                                  handleGenerateSections();
-                                }
-                              }}
-                              className="py-2.5 px-4 bg-cyan-700 hover:bg-cyan-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-md hover:shadow-lg cursor-pointer"
-                            >
-                              <Eye size={15} />
-                              <span>Dosyayı Aç (Haritada Göster)</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowBasemapMenu(false);
-                                setMapDimension('3d');
-                              }}
-                              className="py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-slate-700 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-md cursor-pointer"
-                            >
-                              <Box size={15} />
-                              <span>3B İncele</span>
-                            </button>
-                          </div>
-                        )}
+                        <div className="z-10 flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleDrawMode('area')}
+                            className="py-2 px-3.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
+                          >
+                            <PenTool size={13} />
+                            <span>İnceleme Alanı Çiz</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleDrawMode('river')}
+                            className="py-2 px-3.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
+                          >
+                            <PenTool size={13} className="text-blue-700" />
+                            <span>Dere Ekseni Çiz</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setVectorDrawMode('none');
+                              setDraftDrawCoords([]);
+                              setReturnToHydrographModalOnPick(false);
+                              setIsSelectingHydrographLocationOnMap(true);
+                              setIsFileOpened(true);
+                            }}
+                            className="py-2 px-3.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
+                          >
+                            <Crosshair size={13} className="text-cyan-700" />
+                            <span>Kaynak Nokta Seç</span>
+                          </button>
+                        </div>
                       </div>
                     ) : (
                       <>
@@ -6557,7 +6777,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                           }
                           zoom={hydrographSourcePoint || centerlineCoords.length > 0 || demOverlay ? 13 : 6}
                           maxZoom={24}
-                          style={isSelectingHydrographLocationOnMap || isSelectingLocationOnMap ? { cursor: 'crosshair' } : undefined}
+                          style={isSelectingHydrographLocationOnMap || isSelectingLocationOnMap || vectorDrawMode !== 'none' ? { cursor: 'crosshair' } : undefined}
                           className="w-full h-full"
                         >
                           <TileLayer url={currentBasemap.url} attribution={currentBasemap.attribution} maxZoom={24} maxNativeZoom={20} />
@@ -6818,27 +7038,51 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                           {/* Map Click Listener for Structure or Hydrograph Location Picking */}
                           <MapLocationPicker
                             onMapClick={isSelectingHydrographLocationOnMap ? handleMapHydrographLocationSelected : handleMapLocationSelected}
-                            active={isSelectingLocationOnMap || isSelectingHydrographLocationOnMap}
+                            active={vectorDrawMode === 'none' && (isSelectingLocationOnMap || isSelectingHydrographLocationOnMap)}
+                          />
+
+                          <VectorDrawLayer
+                            mode={vectorDrawMode}
+                            draftCoords={draftDrawCoords}
+                            onAddPoint={(pt) => setDraftDrawCoords((prev) => [...prev, pt])}
+                            onCompletePolygon={handleCompleteVectorDraw}
                           />
 
                           {mapBounds && <MapAutoCenter bounds={mapBounds} />}
                         </MapContainer>
                         </div>
 
-                        {/* Interactive Location Selection Banner */}
-                        {isSelectingHydrographLocationOnMap ? (
+                        {/* Interactive Drawing Toolbar or Location Selection Banner */}
+                        {vectorDrawMode !== 'none' ? (
+                          <VectorDrawToolbar
+                            mode={vectorDrawMode}
+                            pointCount={draftDrawCoords.length}
+                            metricText={drawMetricText}
+                            canComplete={vectorDrawMode === 'area' ? draftDrawCoords.length >= 3 : draftDrawCoords.length >= 2}
+                            onUndo={() => setDraftDrawCoords((prev) => prev.slice(0, -1))}
+                            onClear={() => setDraftDrawCoords([])}
+                            onComplete={handleCompleteVectorDraw}
+                            onCancel={() => {
+                              setVectorDrawMode('none');
+                              setDraftDrawCoords([]);
+                            }}
+                          />
+                        ) : isSelectingHydrographLocationOnMap ? (
                           <div className="absolute top-2.5 left-2.5 right-2.5 z-[1150] bg-cyan-900/95 backdrop-blur-md text-white px-3.5 py-2 rounded-xl text-xs flex items-center justify-between shadow-2xl border border-cyan-400/60">
                             <div className="flex items-center gap-2">
                               <Compass size={15} className="text-cyan-300" />
                               <span>
-                                <strong>Hidrograf Konum Seçimi Aktif:</strong> Harita üzerinde akım veya yağış verisi çekilecek noktaya tıklayınız.
+                                <strong>Kaynak Nokta Seçimi Aktif:</strong> Harita üzerinde kaynak noktasını (GloFAS hedefi) belirlemek için bir konuma tıklayınız.
                               </span>
                             </div>
                             <button
                               type="button"
                               onClick={() => {
                                 setIsSelectingHydrographLocationOnMap(false);
-                                setIsHydrographSourceModalOpen(true);
+                                if (returnToHydrographModalOnPick) {
+                                  setReturnToHydrographModalOnPick(false);
+                                  setIsHydrographSourceModalOpen(true);
+                                }
                               }}
                               className="px-2.5 py-1 bg-white/20 hover:bg-white/30 text-white rounded-lg text-[11px] font-bold transition-all cursor-pointer"
                             >
@@ -8097,7 +8341,10 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                     <button
                       type="button"
                       onClick={() => {
+                        setVectorDrawMode('none');
+                        setDraftDrawCoords([]);
                         setRightPanelTab('map');
+                        setMapDimension('2d');
                         setIsSelectingLocationOnMap(true);
                         setIsStructureModalOpen(false);
                       }}
@@ -8258,10 +8505,15 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
         sourceCoord={hydrographSourcePoint}
         onChangeSourceCoord={(next) => setHydrographSourcePoint(next)}
         onStartMapPick={() => {
+          setVectorDrawMode('none');
+          setDraftDrawCoords([]);
           setIsHydrographSourceModalOpen(false);
           setRightPanelTab('map');
+          setMapDimension('2d');
           setMobileTab('preview');
+          setReturnToHydrographModalOnPick(true);
           setIsSelectingHydrographLocationOnMap(true);
+          setIsFileOpened(true);
         }}
         centerlineCoords={centerlineCoords}
         onApplyHydrograph={(points, label) => {
