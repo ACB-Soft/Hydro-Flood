@@ -480,10 +480,19 @@ export function exportDEMToASC(dem: DEMResult, filename = 'dem_export.asc') {
   URL.revokeObjectURL(url);
 }
 
+export interface GeoTIFFGridInput {
+  cols: number;
+  rows: number;
+  cellSize: number;
+  minX: number;
+  minY: number;
+  grid: Float32Array;
+}
+
 /**
- * Export DEM as 32-bit Floating Point GeoTIFF (.tif)
+ * Build a 32-bit IEEE Floating Point GeoTIFF binary buffer from a bottom-up metric DEM grid.
  */
-export function exportDEMToGeoTIFF(dem: DEMResult, filename = 'dem_export.tif') {
+export function buildGeoTIFFBuffer(dem: GeoTIFFGridInput): ArrayBuffer {
   const { cols, rows, cellSize, minX, minY, grid } = dem;
   const rasterByteLength = cols * rows * 4;
 
@@ -566,7 +575,24 @@ export function exportDEMToGeoTIFF(dem: DEMResult, filename = 'dem_export.tif') 
     }
   }
 
-  // 5. Trigger Browser File Download
+  return buffer;
+}
+
+/**
+ * Build a GeoTIFF File object in memory for direct ingestion into hydraulic models.
+ */
+export function buildGeoTIFFFile(dem: GeoTIFFGridInput, filename = 'dem_export.tif'): File {
+  const buffer = buildGeoTIFFBuffer(dem);
+  return new File([buffer], filename, { type: 'image/tiff' });
+}
+
+/**
+ * Export DEM as 32-bit Floating Point GeoTIFF (.tif)
+ */
+export function exportDEMToGeoTIFF(dem: DEMResult, filename = 'dem_export.tif') {
+  const buffer = buildGeoTIFFBuffer(dem);
+
+  // Trigger Browser File Download
   const blob = new Blob([buffer], { type: 'image/tiff' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

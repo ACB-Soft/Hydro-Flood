@@ -145,6 +145,7 @@ export default function App() {
   const [isDemLoading, setIsDemLoading] = useState(false);
   const [demUploadProgress, setDemUploadProgress] = useState(0);
   const [demLoadingStatus, setDemLoadingStatus] = useState('');
+  const [demFileName, setDemFileName] = useState<string | null>(null);
   const [waterDepth, setWaterDepth] = useState<Float32Array | null>(null);
   const [outflowType, setOutflowType] = useState<'free' | 'normal'>('free');
   const [showStats, setShowStats] = useState(false);
@@ -818,17 +819,16 @@ export default function App() {
     };
   };
 
-  const handleDemUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const loadDemFile = async (file: File) => {
+    setDemFileName(file.name);
     setIsDemLoading(true);
     setDemUploadProgress(5);
     setDemLoadingStatus('Dosya okunuyor...');
     await new Promise(r => setTimeout(r, 20));
 
     try {
-      if (file.name.endsWith('.tif') || file.name.endsWith('.tiff')) {
+      const lowerName = file.name.toLowerCase();
+      if (lowerName.endsWith('.tif') || lowerName.endsWith('.tiff')) {
         await handleGeoTIFF(file);
       } else {
         const reader = new FileReader();
@@ -854,6 +854,13 @@ export default function App() {
       setIsDemLoading(false);
       setDemUploadProgress(0);
     }
+  };
+
+  const handleDemUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await loadDemFile(file);
+    e.target.value = '';
   };
 
   const handleGeoTIFF = async (file: File) => {
@@ -1757,7 +1764,7 @@ ${floodPolygons.join('\n')}
                 viewMode, setViewMode, flowAcc, setFlowAcc, riverKml, setRiverKml, sourceKmlName, setSourceKmlName,
                 sourceWgs, setSourceWgs, sourceElevation, areaKml, setAreaKml, areaMask, setAreaMask, stats, wgs84Bounds, demBoundaryWgs,
                 startSimulation, handleKmlUpload, handleSourceKmlUpload, handleAreaKmlUpload, handleMapClick,
-                exportToKml, handleDemUpload, CRS_LIST, MANNING_PRESETS, workerRef,
+                exportToKml, handleDemUpload, loadDemFile, demFileName, CRS_LIST, MANNING_PRESETS, workerRef,
                 isDemLoading, demUploadProgress, demLoadingStatus
               }}
             />

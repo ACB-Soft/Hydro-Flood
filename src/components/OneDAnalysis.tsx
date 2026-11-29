@@ -110,6 +110,7 @@ import { parseHydrographPointKML } from '../utils/hydrographFetcher';
 import { VectorDrawLayer, VectorDrawMode, VectorDrawToolbar } from './VectorDrawLayer';
 import { buildPolylineKmlFile, computePolygonAreaM2, computePolylineLengthM, formatDistanceMeters } from '../utils/kmlDrawing';
 import Terrain3DView from './Terrain3DView';
+import DemSourceModal from './DemSourceModal';
 
 interface OneDAnalysisProps {
   onBackToDashboard: () => void;
@@ -298,6 +299,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
   const [returnToHydrographModalOnPick, setReturnToHydrographModalOnPick] = useState<boolean>(false);
   const [vectorDrawMode, setVectorDrawMode] = useState<VectorDrawMode>('none');
   const [draftDrawCoords, setDraftDrawCoords] = useState<[number, number][]>([]);
+  const [isDemSourceModalOpen, setIsDemSourceModalOpen] = useState<boolean>(false);
 
   const hasAnyKml = Boolean(studyAreaKml || centerlineFile || centerlineCoords.length > 0 || hydrographSourcePoint);
 
@@ -5147,7 +5149,19 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                 <div className={!hasAnyKml ? 'opacity-50 pointer-events-none select-none space-y-2.5' : 'space-y-2.5'}>
                   {/* DEM File Input */}
                   <div>
-                    <label className="text-[10px] font-bold text-slate-700 block mb-1">DEM Verisi (.tif, .tiff, .asc):</label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="text-[10px] font-bold text-slate-700">DEM Verisi (.tif, .tiff, .asc):</label>
+                      <button
+                        type="button"
+                        disabled={!hasAnyKml}
+                        onClick={() => setIsDemSourceModalOpen(true)}
+                        className="text-[10px] font-bold flex items-center gap-1 px-2 py-0.5 rounded-md border bg-white hover:bg-cyan-50 text-cyan-800 border-slate-300 hover:border-cyan-500 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                        title="FABDEM 30m veya AWS Terrain kaynaklarından otomatik DEM çek"
+                      >
+                        <Globe size={10} />
+                        <span>İnternetten DEM Al</span>
+                      </button>
+                    </div>
                     {demFile ? (
                       <div className="bg-emerald-50 border border-emerald-200 p-2 rounded-xl flex items-center justify-between gap-2">
                         <div className="space-y-0.5 overflow-hidden">
@@ -5170,6 +5184,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                                 setDemFile(e.target.files[0]);
                                 setIsFileOpened(true);
                               }
+                              e.target.value = '';
                             }}
                             className="hidden"
                           />
@@ -5195,6 +5210,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                               setDemFile(e.target.files[0]);
                               setIsFileOpened(true);
                             }
+                            e.target.value = '';
                           }}
                           className="hidden"
                         />
@@ -5220,6 +5236,19 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                         }}
                         className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-cyan-600 appearance-none cursor-pointer transition-all pr-7 shadow-sm disabled:bg-slate-100 disabled:cursor-not-allowed"
                       >
+                        {![
+                          'EPSG:5253','EPSG:5254','EPSG:5255','EPSG:5256','EPSG:5257','EPSG:5258','EPSG:5259',
+                          'EPSG:5220','EPSG:5221','EPSG:5222','EPSG:5223','EPSG:5224','EPSG:5225','EPSG:5226',
+                          'EPSG:32635','EPSG:32636','EPSG:32637','EPSG:32638',
+                          'EPSG:23035','EPSG:23036','EPSG:23037','EPSG:23038',
+                          'EPSG:4326','EPSG:3857'
+                        ].includes(selectedCRS.code) && (
+                          <optgroup label="Otomatik / Seçili Bölge Projeksiyonu">
+                            <option value={selectedCRS.code} className="bg-white text-slate-900 py-1">
+                              {selectedCRS.code} - {selectedCRS.name}
+                            </option>
+                          </optgroup>
+                        )}
                         <optgroup label="TUREF / TM (3° - Türkiye)">
                           {CRS_LIST.filter(c => c.code.startsWith('EPSG:525')).map(crs => (
                             <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
@@ -8521,6 +8550,26 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
           applyHydrographPoints(points, label);
           setRightPanelTab('hydrograph');
           setMobileTab('preview');
+        }}
+      />
+
+      {/* İnternetten Açık Erişimli DEM Aktarım Modalı */}
+      <DemSourceModal
+        isOpen={isDemSourceModalOpen}
+        onClose={() => setIsDemSourceModalOpen(false)}
+        moduleTitle="1B Dinamik Akış Analizi"
+        currentCrs={selectedCRS}
+        vectors={{
+          areaRings: studyAreaKml?.polygons,
+          riverCoords: centerlineCoords,
+          sourceCoord: hydrographSourcePoint
+            ? [hydrographSourcePoint.lat, hydrographSourcePoint.lon]
+            : null,
+        }}
+        onApplyDem={(file, crs) => {
+          setSelectedCRS(crs);
+          setDemFile(file);
+          setIsFileOpened(true);
         }}
       />
 

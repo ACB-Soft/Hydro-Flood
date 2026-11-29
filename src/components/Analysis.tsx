@@ -35,6 +35,7 @@ import { MapAutoCenter, MapClickHandler } from './MapHelpers';
 import { VectorDrawLayer, VectorDrawMode, VectorDrawToolbar } from './VectorDrawLayer';
 import { computePolygonAreaM2, computePolylineLengthM, formatDistanceMeters } from '../utils/kmlDrawing';
 import Terrain3DView from './Terrain3DView';
+import DemSourceModal from './DemSourceModal';
 
 interface AnalysisProps {
   currentStep: number;
@@ -100,6 +101,8 @@ interface AnalysisProps {
   handleMapClick: (lat: number, lon: number) => void;
   exportToKml: () => void;
   handleDemUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  loadDemFile?: (file: File) => Promise<void>;
+  demFileName?: string | null;
   CRS_LIST: any[];
   MANNING_PRESETS: any[];
   workerRef: React.MutableRefObject<Worker | null>;
@@ -124,7 +127,7 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
     targetWaterElevation: propTargetWaterElevation, setTargetWaterElevation: propSetTargetWaterElevation,
     elevationImage, reliefImage, riverKml, setRiverKml, sourceKmlName, setSourceKmlName,
     sourceWgs, setSourceWgs, sourceElevation: propElevation, areaKml, setAreaKml, setAreaMask, stats, wgs84Bounds, demBoundaryWgs, startSimulation, handleKmlUpload, handleSourceKmlUpload,
-    handleAreaKmlUpload, handleMapClick, exportToKml, handleDemUpload, CRS_LIST,
+    handleAreaKmlUpload, handleMapClick, exportToKml, handleDemUpload, loadDemFile, demFileName, CRS_LIST,
     setShowStats, isDemLoading = false, demUploadProgress = 0, demLoadingStatus = ''
   } = props;
 
@@ -144,6 +147,7 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
   const [isPickingSourceOnMap, setIsPickingSourceOnMap] = useState<boolean>(false);
   const [vectorDrawMode, setVectorDrawMode] = useState<VectorDrawMode>('none');
   const [draftDrawCoords, setDraftDrawCoords] = useState<[number, number][]>([]);
+  const [isDemSourceModalOpen, setIsDemSourceModalOpen] = useState<boolean>(false);
 
   const hasAnyKml = Boolean(areaKml || riverKml || sourceWgs);
 
@@ -960,7 +964,19 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
                 <div className={!hasAnyKml ? 'opacity-50 pointer-events-none select-none space-y-2.5' : 'space-y-2.5'}>
                   {/* DEM File Selector */}
                   <div>
-                    <label className="text-[10px] font-bold text-slate-700 block mb-1">DEM Verisi (.tif, .tiff, .asc):</label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="text-[10px] font-bold text-slate-700">DEM Verisi (.tif, .tiff, .asc):</label>
+                      <button
+                        type="button"
+                        disabled={!hasAnyKml}
+                        onClick={() => setIsDemSourceModalOpen(true)}
+                        className="text-[10px] font-bold flex items-center gap-1 px-2 py-0.5 rounded-md border bg-white hover:bg-cyan-50 text-cyan-800 border-slate-300 hover:border-cyan-500 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                        title="FABDEM 30m veya AWS Terrain kaynaklarından otomatik DEM çek"
+                      >
+                        <Globe size={10} />
+                        <span>İnternetten DEM Al</span>
+                      </button>
+                    </div>
                     {isDemLoading ? (
                       <div className="bg-cyan-50 border border-cyan-300 p-2.5 rounded-xl space-y-1.5 shadow-sm">
                         <div className="flex items-center justify-between text-xs font-bold text-slate-900">
@@ -982,7 +998,7 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
                         <div className="space-y-0.5 overflow-hidden">
                           <div className="flex items-center gap-1.5">
                             <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                            <span className="font-bold text-slate-900 text-xs truncate">DEM Yüklendi</span>
+                            <span className="font-bold text-slate-900 text-xs truncate">{demFileName || 'DEM Yüklendi'}</span>
                           </div>
                           <p className="text-[10px] text-slate-600 font-mono tabular-nums truncate">
                             {dem.width}x{dem.height} px · {dem.cellSize.toFixed(2)} m
@@ -1035,6 +1051,19 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
                         }}
                         className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-cyan-600 appearance-none cursor-pointer transition-all pr-7 shadow-sm disabled:bg-slate-100 disabled:cursor-not-allowed"
                       >
+                        {![
+                          'EPSG:5253','EPSG:5254','EPSG:5255','EPSG:5256','EPSG:5257','EPSG:5258','EPSG:5259',
+                          'EPSG:5220','EPSG:5221','EPSG:5222','EPSG:5223','EPSG:5224','EPSG:5225','EPSG:5226',
+                          'EPSG:32635','EPSG:32636','EPSG:32637','EPSG:32638',
+                          'EPSG:23035','EPSG:23036','EPSG:23037','EPSG:23038',
+                          'EPSG:4326','EPSG:3857'
+                        ].includes(selectedCRS.code) && (
+                          <optgroup label="Otomatik / Seçili Bölge Projeksiyonu">
+                            <option value={selectedCRS.code} className="bg-white text-slate-900 py-1">
+                              {selectedCRS.code} - {selectedCRS.name}
+                            </option>
+                          </optgroup>
+                        )}
                         <optgroup label="TUREF / TM (3° - Türkiye)">
                           {CRS_LIST.filter(c => c.code.startsWith('EPSG:525')).map(crs => (
                             <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
@@ -1642,6 +1671,27 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
           </div>
         </div>
       )}
+
+      <DemSourceModal
+        isOpen={isDemSourceModalOpen}
+        onClose={() => setIsDemSourceModalOpen(false)}
+        moduleTitle="Statik Taşkın Simülasyonu"
+        currentCrs={selectedCRS}
+        vectors={{
+          areaRings: areaKml?.coords ? [areaKml.coords] : undefined,
+          riverCoords: riverKml?.coords,
+          sourceCoord: sourceWgs,
+        }}
+        onApplyDem={async (file, crs) => {
+          setSelectedCRS(crs);
+          setIsFileOpened(true);
+          if (loadDemFile) {
+            await loadDemFile(file);
+          } else {
+            handleDemUpload({ target: { files: [file] } } as any);
+          }
+        }}
+      />
     </div>
   );
 };
