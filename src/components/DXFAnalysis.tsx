@@ -179,8 +179,8 @@ const CRS_LIST = [
 ];
 
 const BASEMAP_URLS: Record<string, string> = {
-  hybrid: 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
-  satellite: 'https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}',
+  hybrid: 'https://mt1.google.com/vt/lyrs=y&hl=tr&gl=TR&x={x}&y={y}&z={z}',
+  satellite: 'https://mt1.google.com/vt/lyrs=s&hl=tr&gl=TR&x={x}&y={y}&z={z}',
   esri: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
   street: 'https://{s}.tile.openstreetmap.org/{z}/{y}/{x}.png'
 };
