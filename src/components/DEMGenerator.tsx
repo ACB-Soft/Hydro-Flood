@@ -14,7 +14,13 @@ import {
   exportDEMToGeoTIFF, 
   DEMResult 
 } from '../utils/demGenerator';
-import { parseCADFile } from '../utils/cadParser';
+import {
+  CADDiagnosticError,
+  CADDiagnosticPayload,
+  convertCADSourceToV7Dgn,
+  parseCADFile,
+} from '../utils/cadParser';
+import CADDiagnosticCard from './CADDiagnosticCard';
 
 export interface CADLayer {
   name: string;
@@ -114,8 +120,13 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
 }) => {
   const [mobileTab, setMobileTab] = useState<'controls' | 'preview'>('controls');
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [loadedSourceFile, setLoadedSourceFile] = useState<File | null>(null);
   const [isParsing, setIsParsing] = useState(false);
   const [uploadMessage, setUploadMessage] = useState<string | null>(null);
+  const [cadDiagnostic, setCadDiagnostic] = useState<CADDiagnosticPayload | null>(null);
+  const [parseErrorMsg, setParseErrorMsg] = useState<string | null>(null);
+  const [canExportV7, setCanExportV7] = useState<boolean>(false);
+  const [isExportingV7, setIsExportingV7] = useState<boolean>(false);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
 
   const [cellSize, setCellSize] = useState<number>(2.0);
@@ -219,29 +230,61 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
     const ext = file.name.split('.').pop()?.toUpperCase() || 'CAD';
     setIsParsing(true);
     setErrorMsg(null);
+    setParseErrorMsg(null);
+    setCadDiagnostic(null);
+    setCanExportV7(false);
     setParseWarnings([]);
     setUploadMessage(
       ext === 'DWG' || ext === 'DGN'
-        ? `${ext} WASM motoru hazırlanıyor ve ayrıştırılıyor...`
-        : `${ext} dosyası ayrıştırılıyor...`
+        ? `${ext} dosya sürümü algılanıyor ve WASM motoru hazırlanıyor...`
+        : `${ext} dosyası algılanıyor ve ayrıştırılıyor...`
     );
 
     try {
       const result = await parseCADFile(file);
       setDxfData(result.parsed);
       setDxfFileName(file.name);
+      setLoadedSourceFile(file);
       setLayers(result.extractedLayers);
       setDemResult(null);
       setPendingFile(null);
       setParseWarnings(result.warnings || []);
+      setCanExportV7(Boolean(result.stats.canExportV7Dgn));
       setUploadMessage(
         `${result.format} yüklendi: ${result.extractedLayers.length} katman, ${result.stats.entityCount} obje.`
       );
     } catch (err: any) {
-      setErrorMsg(err?.message || 'CAD dosyası ayrıştırılamadı. Geçerli bir DXF, DWG veya V7 DGN seçtiğinizden emin olun.');
+      if (err instanceof CADDiagnosticError) {
+        setCadDiagnostic(err.diagnostic);
+        setParseErrorMsg(err.message);
+      } else {
+        setCadDiagnostic(null);
+        setParseErrorMsg(err?.message || 'CAD dosyası ayrıştırılamadı. Geçerli bir DXF, DWG veya V7 DGN seçtiğinizden emin olun.');
+      }
       setUploadMessage(null);
     } finally {
       setIsParsing(false);
+    }
+  };
+
+  const handleDownloadV7Dgn = async () => {
+    const targetFile = loadedSourceFile || pendingFile;
+    if (!targetFile || isExportingV7) return;
+    setIsExportingV7(true);
+    try {
+      const { blob, fileName } = await convertCADSourceToV7Dgn(targetFile);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setParseWarnings((prev) => [...prev, err?.message || 'V7 DGN dosyası oluşturulamadı.']);
+    } finally {
+      setIsExportingV7(false);
     }
   };
 
@@ -250,6 +293,8 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
     if (!file) return;
     setPendingFile(file);
     setErrorMsg(null);
+    setParseErrorMsg(null);
+    setCadDiagnostic(null);
     setUploadMessage(`Dosya seçildi: ${file.name}`);
   };
 
@@ -409,7 +454,7 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                     {isParsing ? 'Yükleniyor...' : 'Değiştir'}
                     <input
                       type="file"
-                      accept=".dxf,.dwg,.dgn"
+                      accept=".dxf,.dwg,.dgn,.geojson,.json,.kml,.gml,.gpkg,.zip"
                       disabled={isParsing}
                       onChange={handleReplaceFileUpload}
                       className="hidden"
@@ -418,12 +463,29 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                 </div>
                 <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 font-mono tabular-nums">
                   <span className="text-slate-600 font-sans">Aktif Katman</span>
-                  <span className="text-emerald-700 font-bold">{activeLayers.length} / {layers.length}</span>
+                  <div className="flex items-center gap-2">
+                    {canExportV7 && (loadedSourceFile || pendingFile) && (
+                      <button
+                        type="button"
+                        onClick={handleDownloadV7Dgn}
+                        disabled={isExportingV7}
+                        className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 text-[10px] font-sans font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                        title="GDAL-JS ile MicroStation V7 DGN kopyası indir"
+                      >
+                        <Download size={10} />
+                        <span>{isExportingV7 ? 'Dönüşüyor...' : 'V7 İndir'}</span>
+                      </button>
+                    )}
+                    <span className="text-emerald-700 font-bold">{activeLayers.length} / {layers.length}</span>
+                  </div>
                 </div>
                 {parseWarnings.length > 0 && (
                   <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 leading-snug">
                     {parseWarnings.join(' ')}
                   </p>
+                )}
+                {(cadDiagnostic || parseErrorMsg) && (
+                  <CADDiagnosticCard diagnostic={cadDiagnostic} fallbackMessage={parseErrorMsg} />
                 )}
               </div>
             ) : (
@@ -432,7 +494,7 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                   <Upload size={18} className="mx-auto text-slate-500 mb-1" />
                   <span className="text-xs text-slate-800 font-bold block">.dxf / .dwg / .dgn Dosyası Seçin</span>
                   <span className="text-[10px] text-slate-500 block">Tarayıcı Tabanlı WASM CAD Motoru</span>
-                  <input type="file" accept=".dxf,.dwg,.dgn" onChange={handleFileUpload} className="hidden" />
+                  <input type="file" accept=".dxf,.dwg,.dgn,.geojson,.json,.kml,.gml,.gpkg,.zip" onChange={handleFileUpload} className="hidden" />
                 </label>
 
                 {pendingFile && (
@@ -450,6 +512,10 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                   <div className="text-[10px] p-2 rounded-xl bg-slate-100 border border-slate-300 text-slate-700 font-medium">
                     {uploadMessage}
                   </div>
+                )}
+
+                {(cadDiagnostic || parseErrorMsg) && (
+                  <CADDiagnosticCard diagnostic={cadDiagnostic} fallbackMessage={parseErrorMsg} />
                 )}
               </div>
             )}

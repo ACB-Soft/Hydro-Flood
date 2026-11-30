@@ -8,6 +8,18 @@ import initGdalJs from 'gdal3.js';
 import DwgWorker from '../workers/dwg-worker?worker';
 import { fixTurkishDxfText } from './cadGeometry';
 import { parseDXFBuffer, ExtractedLayer } from './dxfUtils';
+import {
+  CADDiagnosticError,
+  CADDiagnosticPayload,
+  CADFileSignatureInfo,
+  buildDgnV8DiagnosticError,
+  cloneFileWithExtension,
+  convertFileToV7DgnWithGdal,
+  inspectCADFileSignature,
+} from './dgnHelper';
+
+export { CADDiagnosticError };
+export type { CADDiagnosticPayload, CADFileSignatureInfo };
 
 export type CADFormat = 'DXF' | 'DWG' | 'DGN';
 
@@ -20,6 +32,9 @@ export interface CADParseResult {
     entityCount: number;
     blockCount: number;
     version?: string;
+    canExportV7Dgn?: boolean;
+    detectedSignatureLabel?: string;
+    autoRecovered?: boolean;
   };
 }
 
@@ -32,7 +47,7 @@ function getWasmBaseUrl(): string {
   return '/wasm';
 }
 
-async function getGdalInstance(): Promise<any> {
+export async function getGdalInstance(): Promise<any> {
   if (!cachedGdalPromise) {
     const baseUrl = getWasmBaseUrl();
     const gdalInitFn: any = typeof initGdalJs === 'function' ? initGdalJs : (initGdalJs as any)?.default;
@@ -51,12 +66,22 @@ async function getGdalInstance(): Promise<any> {
   return cachedGdalPromise;
 }
 
+export async function convertCADSourceToV7Dgn(
+  file: File
+): Promise<{ blob: Blob; fileName: string }> {
+  const sig = await inspectCADFileSignature(file);
+  if (sig.kind === 'DGN_V8') {
+    throw buildDgnV8DiagnosticError(file, sig);
+  }
+  return convertFileToV7DgnWithGdal(file, getGdalInstance, sig);
+}
+
 function detectFormat(file: File): CADFormat {
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.dwg')) return 'DWG';
   if (lower.endsWith('.dgn')) return 'DGN';
   if (lower.endsWith('.dxf')) return 'DXF';
-  throw new Error('Desteklenmeyen dosya uzantısı. Lütfen .dxf, .dwg veya .dgn uzantılı bir CAD dosyası seçin.');
+  return 'DGN';
 }
 
 function resolveDwgEntityColor(entity: any): number | undefined {
@@ -383,49 +408,13 @@ async function parseDWGFile(file: File): Promise<CADParseResult> {
   };
 }
 
-function isOle2V8DgnHeader(bytes: Uint8Array): boolean {
-  const oleMagic = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
-  if (bytes.length < oleMagic.length) return false;
-  return oleMagic.every((b, idx) => bytes[idx] === b);
-}
-
-async function parseDGNFile(file: File): Promise<CADParseResult> {
-  const headBuf = await file.slice(0, 16).arrayBuffer();
-  const headBytes = new Uint8Array(headBuf);
-  if (isOle2V8DgnHeader(headBytes)) {
-    throw new Error(
-      "Bu dosya MicroStation V8 (.dgn) formatındadır. Tarayıcı tabanlı açık kaynak GDAL/OGR sürücüsü yalnızca MicroStation V7 DGN formatını doğrudan okuyabilmektedir. Lütfen CAD yazılımınızdan 'Save As -> V7 DGN' veya '.DXF / .DWG' olarak kaydedip tekrar yükleyin."
-    );
-  }
-
-  const Gdal = await getGdalInstance();
-  const opened = await Gdal.open(file);
-
-  if (opened?.errors?.length && (!opened.datasets || opened.datasets.length === 0)) {
-    const errText = opened.errors.join(' ');
-    if (errText.toLowerCase().includes('v8') || errText.toLowerCase().includes('not recognized')) {
-      throw new Error(
-        'DGN dosyası açılamadı (yalnızca MicroStation V7 DGN desteklenmektedir; V8 dosyalar için DXF/DWG dışa aktarımı kullanın).'
-      );
-    }
-    throw new Error(`DGN dosyası açılamadı: ${errText}`);
-  }
-
-  const dataset = opened?.datasets?.[0];
-  if (!dataset) {
-    throw new Error('DGN veri seti açılamadı veya dosya boş.');
-  }
-
-  let geojson: any;
-  try {
-    const outPath = await Gdal.ogr2ogr(dataset, ['-f', 'GeoJSON']);
-    const bytes = await Gdal.getFileBytes(outPath);
-    const text = new TextDecoder('utf-8').decode(bytes);
-    geojson = JSON.parse(text);
-  } finally {
-    await Gdal.close(dataset).catch(() => {});
-  }
-
+function buildCADResultFromGeoJson(
+  geojson: any,
+  format: CADFormat,
+  versionLabel: string,
+  extraWarnings: string[] = [],
+  options: { canExportV7Dgn?: boolean; detectedSignatureLabel?: string; autoRecovered?: boolean } = {}
+): CADParseResult {
   const features: any[] = Array.isArray(geojson?.features) ? geojson.features : [];
   const entities: any[] = [];
   const layerDict: Record<string, any> = {};
@@ -580,9 +569,9 @@ async function parseDGNFile(file: File): Promise<CADParseResult> {
     emitGeometry(feat.geometry, props, rawLayer, colorIdx, lineWeight);
   }
 
-  const warnings: string[] = [];
+  const warnings = [...extraWarnings];
   if (entities.length === 0) {
-    warnings.push('DGN dosyasında vektör obje bulunamadı.');
+    warnings.push('Dosyada vektör obje bulunamadı.');
   }
 
   return {
@@ -592,56 +581,292 @@ async function parseDGNFile(file: File): Promise<CADParseResult> {
       blocks: {},
       entities,
       metadata: {
-        format: 'DGN',
-        version: 'V7',
+        format,
+        version: versionLabel,
       },
     },
     extractedLayers,
-    format: 'DGN',
+    format,
     warnings,
     stats: {
       entityCount: entities.length,
       blockCount: 0,
-      version: 'MicroStation V7 DGN',
+      version: versionLabel,
+      canExportV7Dgn: options.canExportV7Dgn ?? true,
+      detectedSignatureLabel: options.detectedSignatureLabel,
+      autoRecovered: options.autoRecovered,
     },
   };
 }
 
+async function parseViaGdalVector(
+  file: File,
+  format: CADFormat,
+  versionLabel: string,
+  extraWarnings: string[] = [],
+  options: { canExportV7Dgn?: boolean; detectedSignatureLabel?: string; autoRecovered?: boolean } = {}
+): Promise<CADParseResult> {
+  const Gdal = await getGdalInstance();
+  const opened = await Gdal.open(file);
+
+  if (opened?.errors?.length && (!opened.datasets || opened.datasets.length === 0)) {
+    const errText = opened.errors.join(' ');
+    throw new Error(errText || 'Veri seti GDAL motoru tarafından açılamadı.');
+  }
+
+  const dataset = opened?.datasets?.[0];
+  if (!dataset) {
+    throw new Error('GDAL veri seti açılamadı veya dosya boş.');
+  }
+
+  let geojson: any;
+  try {
+    const outPath = await Gdal.ogr2ogr(dataset, ['-f', 'GeoJSON', '-skipfailures']);
+    const bytes = await Gdal.getFileBytes(outPath);
+    const text = new TextDecoder('utf-8').decode(bytes);
+    geojson = JSON.parse(text);
+  } finally {
+    await Gdal.close(dataset).catch(() => {});
+  }
+
+  return buildCADResultFromGeoJson(geojson, format, versionLabel, extraWarnings, options);
+}
+
+async function parseDGNFile(file: File, signature?: CADFileSignatureInfo): Promise<CADParseResult> {
+  const sig = signature || (await inspectCADFileSignature(file));
+  if (sig.kind === 'DGN_V8') {
+    throw buildDgnV8DiagnosticError(file, sig);
+  }
+
+  return parseViaGdalVector(file, 'DGN', 'MicroStation V7 DGN', [], {
+    canExportV7Dgn: true,
+    detectedSignatureLabel: sig.label,
+  });
+}
+
+async function recoverWithGdalFallback(
+  file: File,
+  sig: CADFileSignatureInfo,
+  originalError: unknown
+): Promise<CADParseResult> {
+  // Check if file is actually MicroStation V8 DGN
+  if (sig.kind === 'DGN_V8') {
+    throw buildDgnV8DiagnosticError(file, sig);
+  }
+
+  // Try opening directly via GDAL-JS vector driver (e.g. non-standard DXF, GML, GeoJSON, KML, V7 DGN)
+  const candidateFiles: File[] = [file];
+  const targetExtMap: Partial<Record<CADFileSignatureInfo['kind'], string>> = {
+    DGN_V7: 'dgn',
+    DXF_ASCII: 'dxf',
+    DXF_BINARY: 'dxf',
+    GEOJSON: 'geojson',
+    KML: 'kml',
+    GML: 'gml',
+    GPKG: 'gpkg',
+    SHP: 'shp',
+    ZIP: 'zip',
+  };
+  const mappedExt = targetExtMap[sig.kind];
+  if (mappedExt && sig.extension !== mappedExt) {
+    candidateFiles.unshift(cloneFileWithExtension(file, mappedExt));
+  }
+
+  for (const candidate of candidateFiles) {
+    try {
+      const recovered = await parseViaGdalVector(
+        candidate,
+        'DGN',
+        `${sig.label} (GDAL-JS Kurtarıldı)`,
+        [
+          `Dosya (${sig.label}) doğrudan okuyucuda hata verdi; GDAL-JS otomatik dönüştürücü ile açılarak haritaya aktarıldı.`,
+        ],
+        {
+          canExportV7Dgn: true,
+          detectedSignatureLabel: sig.label,
+          autoRecovered: true,
+        }
+      );
+      if (recovered.stats.entityCount > 0) {
+        return recovered;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  const origMsg = originalError instanceof Error ? originalError.message : String(originalError || '');
+  const summary =
+    `Dosya biçimi (${sig.label}) otomatik algılandı ancak tarayıcıdaki CAD ve GDAL-JS motorları tarafından ayrıştırılamadı.` +
+    (origMsg ? ` Ayrıntı: ${origMsg}` : '');
+
+  throw new CADDiagnosticError(summary, {
+    code: 'CAD_PARSE_FAILED',
+    title: 'Dosya Formatı / Sürümü Açılamadı',
+    summary,
+    fileName: file.name,
+    signature: sig,
+    steps: [
+      'Dosyanın bozuk veya şifreli olmadığından emin olun.',
+      'CAD yazılımınızdan DXF (ASCII R2000/R2010), DWG veya MicroStation V7 DGN formatında yeniden dışa aktarın.',
+    ],
+  });
+}
+
 /**
- * Unified entry point for parsing .dxf, .dwg, or .dgn CAD files into a normalized structure.
+ * Unified entry point for parsing .dxf, .dwg, or .dgn CAD files (with automatic
+ * binary signature detection, GDAL-JS fallback conversion, and V8 diagnostics).
  */
 export async function parseCADFile(file: File): Promise<CADParseResult> {
-  const format = detectFormat(file);
+  const sig = await inspectCADFileSignature(file);
+  const declaredFormat = detectFormat(file);
 
-  if (format === 'DXF') {
-    const buffer = await file.arrayBuffer();
-    const { parsed, extractedLayers } = parseDXFBuffer(buffer);
-    const warnings: string[] = [];
-    if (!parsed?.entities?.length) {
-      warnings.push('DXF dosyasında çizim objesi bulunamadı.');
+  // 1. Immediate V8 DGN detection with full OLE2 container diagnostics
+  if (sig.kind === 'DGN_V8') {
+    throw buildDgnV8DiagnosticError(file, sig);
+  }
+
+  // 2. Signature-based auto-routing when extension does not match binary content
+  if (sig.kind === 'DWG') {
+    const targetFile = sig.extension === 'dwg' ? file : cloneFileWithExtension(file, 'dwg');
+    try {
+      const res = await parseDWGFile(targetFile);
+      if (sig.extension !== 'dwg') {
+        res.warnings.unshift(
+          `Dosya uzantısı .${sig.extension} olmasına rağmen içeriği ${sig.label} olarak algılandı ve otomatik dönüştürülerek açıldı.`
+        );
+        res.stats.autoRecovered = true;
+      }
+      res.stats.detectedSignatureLabel = sig.label;
+      return res;
+    } catch (err) {
+      return recoverWithGdalFallback(file, sig, err);
     }
-    return {
-      parsed: {
-        ...parsed,
-        metadata: {
-          format: 'DXF',
-          version: parsed?.header?.$ACADVER,
+  }
+
+  if (sig.kind === 'DXF_ASCII') {
+    try {
+      const buffer = await file.arrayBuffer();
+      const { parsed, extractedLayers } = parseDXFBuffer(buffer);
+      const warnings: string[] = [];
+      const mismatched = sig.extension !== 'dxf';
+      if (mismatched) {
+        warnings.push(
+          `Dosya uzantısı .${sig.extension} olmasına rağmen içeriği ${sig.label} olarak algılandı ve otomatik açıldı.`
+        );
+      }
+      if (!parsed?.entities?.length) {
+        warnings.push('DXF dosyasında çizim objesi bulunamadı.');
+      }
+      return {
+        parsed: {
+          ...parsed,
+          metadata: {
+            format: 'DXF',
+            version: parsed?.header?.$ACADVER,
+          },
         },
-      },
-      extractedLayers,
-      format: 'DXF',
-      warnings,
-      stats: {
-        entityCount: Array.isArray(parsed?.entities) ? parsed.entities.length : 0,
-        blockCount: parsed?.blocks ? Object.keys(parsed.blocks).length : 0,
-        version: parsed?.header?.$ACADVER,
-      },
+        extractedLayers,
+        format: 'DXF',
+        warnings,
+        stats: {
+          entityCount: Array.isArray(parsed?.entities) ? parsed.entities.length : 0,
+          blockCount: parsed?.blocks ? Object.keys(parsed.blocks).length : 0,
+          version: parsed?.header?.$ACADVER,
+          detectedSignatureLabel: sig.label,
+          autoRecovered: mismatched,
+        },
+      };
+    } catch (err) {
+      return recoverWithGdalFallback(file, sig, err);
+    }
+  }
+
+  if (
+    sig.kind === 'DXF_BINARY' ||
+    sig.kind === 'GEOJSON' ||
+    sig.kind === 'KML' ||
+    sig.kind === 'GML' ||
+    sig.kind === 'GPKG' ||
+    sig.kind === 'SHP' ||
+    sig.kind === 'ZIP'
+  ) {
+    const extMap: Record<string, string> = {
+      DXF_BINARY: 'dxf',
+      GEOJSON: 'geojson',
+      KML: 'kml',
+      GML: 'gml',
+      GPKG: 'gpkg',
+      SHP: 'shp',
+      ZIP: 'zip',
     };
+    const extTarget = extMap[sig.kind];
+    const targetFile = sig.extension === extTarget ? file : cloneFileWithExtension(file, extTarget);
+    const mismatchNote =
+      sig.extension !== extTarget
+        ? `Dosya uzantısı .${sig.extension} olmasına rağmen içeriği ${sig.label} olarak algılandı ve GDAL-JS ile otomatik dönüştürülerek açıldı.`
+        : `Dosya (${sig.label}) GDAL-JS dönüştürücü ile haritaya aktarıldı.`;
+    try {
+      return await parseViaGdalVector(targetFile, 'DGN', sig.label, [mismatchNote], {
+        canExportV7Dgn: true,
+        detectedSignatureLabel: sig.label,
+        autoRecovered: true,
+      });
+    } catch (err) {
+      return recoverWithGdalFallback(file, sig, err);
+    }
   }
 
-  if (format === 'DWG') {
-    return parseDWGFile(file);
+  // 3. Declared DWG fallback if signature was ambiguous
+  if (declaredFormat === 'DWG') {
+    try {
+      return await parseDWGFile(file);
+    } catch (err) {
+      return recoverWithGdalFallback(file, sig, err);
+    }
   }
 
-  return parseDGNFile(file);
+  // 4. Declared DXF fallback if signature wasn't recognized cleanly
+  if (declaredFormat === 'DXF') {
+    try {
+      const buffer = await file.arrayBuffer();
+      const { parsed, extractedLayers } = parseDXFBuffer(buffer);
+      const warnings: string[] = [];
+      if (!parsed?.entities?.length) {
+        warnings.push('DXF dosyasında çizim objesi bulunamadı.');
+      }
+      return {
+        parsed: {
+          ...parsed,
+          metadata: { format: 'DXF', version: parsed?.header?.$ACADVER },
+        },
+        extractedLayers,
+        format: 'DXF',
+        warnings,
+        stats: {
+          entityCount: Array.isArray(parsed?.entities) ? parsed.entities.length : 0,
+          blockCount: parsed?.blocks ? Object.keys(parsed.blocks).length : 0,
+          version: parsed?.header?.$ACADVER,
+          detectedSignatureLabel: sig.label,
+        },
+      };
+    } catch (err) {
+      return recoverWithGdalFallback(file, sig, err);
+    }
+  }
+
+  // 5. MicroStation V7 DGN (or unknown binary probed via GDAL-JS)
+  try {
+    const targetDgn = sig.extension === 'dgn' ? file : cloneFileWithExtension(file, 'dgn');
+    const res = await parseDGNFile(targetDgn, sig);
+    if (sig.extension !== 'dgn') {
+      res.warnings.unshift(
+        `Dosya uzantısı .${sig.extension} olmasına rağmen V7 DGN olarak algılandı ve otomatik açıldı.`
+      );
+      res.stats.autoRecovered = true;
+    }
+    return res;
+  } catch (err) {
+    return recoverWithGdalFallback(file, sig, err);
+  }
 }

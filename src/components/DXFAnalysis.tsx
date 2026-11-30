@@ -1,9 +1,15 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Upload, Eye, FileCode, CheckCircle, RefreshCw, Layers, ZoomIn, ZoomOut, Compass, RotateCcw, Sliders, Mountain, Globe, Sun, Moon, MousePointerClick, Info, X, Search, AlertTriangle } from 'lucide-react';
+import { Upload, Eye, FileCode, CheckCircle, RefreshCw, Layers, ZoomIn, ZoomOut, Compass, RotateCcw, Sliders, Mountain, Globe, Sun, Moon, MousePointerClick, Info, X, Search, AlertTriangle, Download } from 'lucide-react';
 import proj4 from 'proj4';
 import { MapContainer, TileLayer, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
-import { parseCADFile } from '../utils/cadParser';
+import {
+  CADDiagnosticError,
+  CADDiagnosticPayload,
+  convertCADSourceToV7Dgn,
+  parseCADFile,
+} from '../utils/cadParser';
+import CADDiagnosticCard from './CADDiagnosticCard';
 import { fixTurkishDxfText, cleanCADTextString, expandCADEntities } from '../utils/cadGeometry';
 
 function distToSegmentSquared(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
@@ -209,6 +215,9 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
   const [isParsing, setIsParsing] = useState(false);
   const [uploadMessage, setUploadMessage] = useState<string | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [cadDiagnostic, setCadDiagnostic] = useState<CADDiagnosticPayload | null>(null);
+  const [canExportV7, setCanExportV7] = useState<boolean>(false);
+  const [isExportingV7, setIsExportingV7] = useState<boolean>(false);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [localDxfData, setLocalDxfData] = useState<any>(null);
   const [localLayers, setLocalLayers] = useState<CADLayer[]>([]);
@@ -282,6 +291,8 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
     setPendingFile(file);
     updateDxfData(null);
     setParseError(null);
+    setCadDiagnostic(null);
+    setCanExportV7(false);
     setParseWarnings([]);
     setSelectedEntity(null);
     setSelectedEntityInfo(null);
@@ -293,11 +304,13 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
     const ext = pendingFile.name.split('.').pop()?.toUpperCase() || 'CAD';
     setIsParsing(true);
     setParseError(null);
+    setCadDiagnostic(null);
+    setCanExportV7(false);
     setParseWarnings([]);
     setUploadMessage(
       ext === 'DWG' || ext === 'DGN'
-        ? `${ext} WASM motoru hazırlanıyor ve ayrıştırılıyor...`
-        : `${ext} dosyası ayrıştırılıyor...`
+        ? `${ext} dosya sürümü algılanıyor ve WASM motoru hazırlanıyor...`
+        : `${ext} dosyası algılanıyor ve ayrıştırılıyor...`
     );
 
     try {
@@ -307,6 +320,7 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
       propsSetDxfFileName?.(pendingFile.name);
       updateLayers(result.extractedLayers);
       setParseWarnings(result.warnings || []);
+      setCanExportV7(Boolean(result.stats.canExportV7Dgn));
 
       setZoom(1);
       setPan({ x: 0, y: 0 });
@@ -316,10 +330,36 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
       setMobileTab('map');
     } catch (err: any) {
       console.error('CAD Parse Error:', err);
-      setParseError(err?.message || 'CAD dosyası ayrıştırılamadı. Geçerli bir DXF, DWG veya V7 DGN dosyası seçtiğinizden emin olun.');
+      if (err instanceof CADDiagnosticError) {
+        setCadDiagnostic(err.diagnostic);
+        setParseError(err.message);
+      } else {
+        setCadDiagnostic(null);
+        setParseError(err?.message || 'CAD dosyası ayrıştırılamadı. Geçerli bir DXF, DWG veya V7 DGN dosyası seçtiğinizden emin olun.');
+      }
       setUploadMessage(null);
     } finally {
       setIsParsing(false);
+    }
+  };
+
+  const handleDownloadV7Dgn = async () => {
+    if (!pendingFile || isExportingV7) return;
+    setIsExportingV7(true);
+    try {
+      const { blob, fileName } = await convertCADSourceToV7Dgn(pendingFile);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setParseWarnings((prev) => [...prev, err?.message || 'V7 DGN dosyası oluşturulamadı.']);
+    } finally {
+      setIsExportingV7(false);
     }
   };
 
@@ -1123,7 +1163,7 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
             </div>
             
             <label className="border border-dashed border-slate-300 hover:border-cyan-500 rounded-xl px-2.5 py-1.5 flex items-center gap-2 cursor-pointer transition-all bg-slate-50 hover:bg-slate-100">
-              <input type="file" accept=".dxf,.dwg,.dgn" className="hidden" onChange={handleFileUpload} />
+              <input type="file" accept=".dxf,.dwg,.dgn,.geojson,.json,.kml,.gml,.gpkg,.zip" className="hidden" onChange={handleFileUpload} />
               <div className="w-6 h-6 bg-cyan-100 rounded-lg flex items-center justify-center text-cyan-700 shrink-0">
                 <Upload size={13} />
               </div>
@@ -1181,11 +1221,8 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
               )}
             </button>
 
-            {parseError && (
-              <div className="text-[10px] p-2 rounded-xl border bg-rose-50 border-rose-200 text-rose-800 font-medium flex items-start gap-1.5 leading-snug">
-                <AlertTriangle size={13} className="shrink-0 text-rose-600 mt-0.5" />
-                <span>{parseError}</span>
-              </div>
+            {(cadDiagnostic || parseError) && (
+              <CADDiagnosticCard diagnostic={cadDiagnostic} fallbackMessage={parseError} />
             )}
 
             {uploadMessage && !parseError && (
@@ -1194,7 +1231,21 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-medium' 
                   : 'bg-slate-100 border-slate-200 text-slate-700'
               }`}>
-                {uploadMessage}
+                <div className="flex items-center justify-between gap-2">
+                  <span>{uploadMessage}</span>
+                  {isParsed && canExportV7 && pendingFile && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadV7Dgn}
+                      disabled={isExportingV7}
+                      className="px-2 py-0.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 text-[10px] font-bold flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer"
+                      title="GDAL-JS ile MicroStation V7 DGN kopyası indir"
+                    >
+                      <Download size={10} />
+                      <span>{isExportingV7 ? 'Dönüşüyor...' : 'V7 İndir'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
