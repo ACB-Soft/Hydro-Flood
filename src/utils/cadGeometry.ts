@@ -9,16 +9,151 @@ export interface CADPoint3D {
   z?: number;
 }
 
+export type CADTextEncoding = 'auto' | 'utf-8' | 'windows-1254' | 'cp857' | 'iso-8859-9';
+
+const CP857_HIGH_MAP: string[] = [
+  'Ç','ü','é','â','ä','à','å','ç','ê','ë','è','ï','î','ı','Ä','Å', // 0x80-0x8F
+  'É','æ','Æ','ô','ö','ò','û','ù','İ','Ö','Ü','ø','£','Ø','Ş','ş', // 0x90-0x9F
+  'á','í','ó','ú','ñ','Ñ','Ğ','ğ','¿','®','¬','½','¼','¡','«','»', // 0xA0-0xAF
+  '░','▒','▓','│','┤','Á','Â','À','©','╣','║','╗','╝','¢','¥','┐', // 0xB0-0xBF
+  '└','┴','┬','├','─','┼','ã','Ã','╚','╔','╩','╦','╠','═','╬','¤', // 0xC0-0xCF
+  'º','ª','Ê','Ë','È','\u20AC','Í','Î','Ï','┘','┌','█','▄','¦','Ì','▀', // 0xD0-0xDF
+  'Ó','ß','Ô','Ò','õ','Õ','µ','\u00AD','×','Ú','Û','Ù','ì','ÿ','¯','´', // 0xE0-0xEF
+  '\u00AD','±','\u2017','¾','¶','§','÷','¸','°','¨','·','¹','³','²','■','\u00A0', // 0xF0-0xFF
+];
+
+export function decodeCP857(bytes: Uint8Array): string {
+  const chunks: string[] = [];
+  let asciiStart = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b >= 0x80) {
+      if (i > asciiStart) {
+        chunks.push(new TextDecoder('latin1').decode(bytes.subarray(asciiStart, i)));
+      }
+      chunks.push(CP857_HIGH_MAP[b - 0x80] ?? '?');
+      asciiStart = i + 1;
+    }
+  }
+  if (asciiStart < bytes.length) {
+    chunks.push(new TextDecoder('latin1').decode(bytes.subarray(asciiStart)));
+  }
+  return chunks.join('');
+}
+
+function scoreTurkishReadability(text: string): number {
+  let score = 0;
+  const sample = text.length > 65536 ? text.slice(0, 65536) : text;
+  for (let i = 0; i < sample.length; i++) {
+    const ch = sample[i];
+    if ('ğĞşŞıİçÇöÖüÜ'.includes(ch)) score += 3;
+    else if (ch === '\uFFFD') score -= 10;
+    else if ('░▒▓│┤╣║╗╝┐└┴┬├─┼╚╔╩╦╠═╬█▄▀'.includes(ch)) score -= 5;
+  }
+  return score;
+}
+
+/**
+ * Decodes raw CAD/GIS file bytes using explicit or automatic Turkish encoding detection
+ * (UTF-8, Windows-1254 / ISO-8859-9, and DOS CP857).
+ */
+export function decodeCADBytes(
+  input: ArrayBuffer | Uint8Array,
+  encoding: CADTextEncoding = 'auto'
+): string {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+
+  if (encoding === 'cp857') {
+    return decodeCP857(bytes);
+  }
+  if (encoding === 'windows-1254' || encoding === 'iso-8859-9') {
+    return new TextDecoder('windows-1254').decode(bytes);
+  }
+  if (encoding === 'utf-8') {
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  }
+
+  // Auto-detect
+  try {
+    const utf8Text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (
+      utf8Text.includes('$DWGCODEPAGE') &&
+      (utf8Text.includes('1254') || utf8Text.includes('8859-9') || utf8Text.includes('ANSI_1254'))
+    ) {
+      return new TextDecoder('windows-1254').decode(bytes);
+    }
+    return utf8Text;
+  } catch {
+    const cp1254Text = new TextDecoder('windows-1254').decode(bytes);
+    const cp857Text = decodeCP857(bytes);
+    return scoreTurkishReadability(cp857Text) > scoreTurkishReadability(cp1254Text)
+      ? cp857Text
+      : cp1254Text;
+  }
+}
+
+/**
+ * Re-decodes strings containing raw single-byte codepoints (0x80..0xFF) produced by
+ * legacy binary readers (e.g., older R14/2000 DWG files) into Turkish characters.
+ */
+export function redecodeLegacySingleByteText(
+  text: string,
+  encoding: CADTextEncoding = 'auto'
+): string {
+  if (!text) return '';
+  let hasHighLatin1 = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 0x80 && c <= 0xff) {
+      hasHighLatin1 = true;
+      break;
+    }
+  }
+  if (!hasHighLatin1) return text;
+  // Check if all chars fit in 0..255
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 0xff) return text;
+  }
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) {
+    bytes[i] = text.charCodeAt(i);
+  }
+  return decodeCADBytes(bytes, encoding);
+}
+
+const AUTOCAD_PERCENT_MAP: Record<number, string> = {
+  // Windows-1254 / ANSI Turkish decimal %%nnn codes
+  199: 'Ç', 231: 'ç',
+  208: 'Ğ', 240: 'ğ',
+  221: 'İ', 253: 'ı',
+  214: 'Ö', 246: 'ö',
+  222: 'Ş', 254: 'ş',
+  220: 'Ü', 252: 'ü',
+  // DOS CP857 Turkish decimal %%nnn codes
+  128: 'Ç', 135: 'ç',
+  166: 'Ğ', 167: 'ğ',
+  152: 'İ', 141: 'ı',
+  153: 'Ö', 148: 'ö',
+  158: 'Ş', 159: 'ş',
+  154: 'Ü', 129: 'ü',
+  // Common CAD symbols
+  176: '°', 177: '±', 216: 'Ø', 248: 'ø',
+};
+
 /**
  * Normalizes Turkish characters from CAD text / layer names.
- * Handles AutoCAD \U+XXXX unicode escapes, \M+5XXXX MIF escapes,
- * and fixes CP1254 characters mis-decoded into ISO-8859-1 (Latin-1).
+ * Handles AutoCAD \U+XXXX unicode escapes, \M+nXXXX MIF escapes, %%nnn / %%c / %%d / %%p codes,
+ * UTF-8-as-Latin1 mojibake, and CP1254 characters mis-decoded into ISO-8859-1.
  */
-export function fixTurkishDxfText(text: string | null | undefined): string {
+export function fixTurkishDxfText(
+  text: string | null | undefined,
+  encodingHint: CADTextEncoding = 'auto'
+): string {
   if (!text) return '';
-  let s = String(text);
+  let s = redecodeLegacySingleByteText(String(text), encodingHint);
 
-  s = s.replace(/\\U\+([0-9A-Fa-f]{4})/gi, (_, hex) => {
+  // AutoCAD Unicode escapes (\U+XXXX or \\U+XXXX)
+  s = s.replace(/\\{1,2}U\+([0-9A-Fa-f]{4})/gi, (_, hex) => {
     try {
       return String.fromCharCode(parseInt(hex, 16));
     } catch {
@@ -26,7 +161,8 @@ export function fixTurkishDxfText(text: string | null | undefined): string {
     }
   });
 
-  s = s.replace(/\\M\+5([0-9A-Fa-f]{4})/gi, (_, hex) => {
+  // AutoCAD MIF codepage escapes (\M+1XXXX .. \M+5XXXX)
+  s = s.replace(/\\{1,2}M\+[1-5]([0-9A-Fa-f]{4})/gi, (_, hex) => {
     try {
       return String.fromCharCode(parseInt(hex, 16));
     } catch {
@@ -34,6 +170,34 @@ export function fixTurkishDxfText(text: string | null | undefined): string {
     }
   });
 
+  // AutoCAD %%nnn & standard %%c / %%d / %%p codes
+  s = s
+    .replace(/%%c/gi, 'Ø')
+    .replace(/%%d/gi, '°')
+    .replace(/%%p/gi, '±')
+    .replace(/%%(\d{3})/g, (match, numStr) => {
+      const code = parseInt(numStr, 10);
+      if (AUTOCAD_PERCENT_MAP[code]) return AUTOCAD_PERCENT_MAP[code];
+      if (code >= 32 && code <= 126) return String.fromCharCode(code);
+      return match;
+    });
+
+  // Repair double-decoded UTF-8-as-Latin1/CP1252 Turkish sequences
+  s = s
+    .replace(/Ä°/g, 'İ')
+    .replace(/Ä±/g, 'ı')
+    .replace(/Åž/g, 'Ş')
+    .replace(/ÅŸ/g, 'ş')
+    .replace(/Äž/g, 'Ğ')
+    .replace(/ÄŸ/g, 'ğ')
+    .replace(/Ã‡/g, 'Ç')
+    .replace(/Ã§/g, 'ç')
+    .replace(/Ã–/g, 'Ö')
+    .replace(/Ã¶/g, 'ö')
+    .replace(/Ãœ/g, 'Ü')
+    .replace(/Ã¼/g, 'ü');
+
+  // Repair Windows-1254 characters mis-decoded as ISO-8859-1 (Latin-1)
   s = s
     .replace(/Þ/g, 'Ş')
     .replace(/þ/g, 'ş')

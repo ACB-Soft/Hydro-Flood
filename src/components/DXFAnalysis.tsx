@@ -6,11 +6,12 @@ import 'leaflet/dist/leaflet.css';
 import {
   CADDiagnosticError,
   CADDiagnosticPayload,
+  CADTextEncoding,
   convertCADSourceToV7Dgn,
   parseCADFile,
 } from '../utils/cadParser';
 import CADDiagnosticCard from './CADDiagnosticCard';
-import { fixTurkishDxfText, cleanCADTextString, expandCADEntities } from '../utils/cadGeometry';
+import { cleanCADTextString, expandCADEntities } from '../utils/cadGeometry';
 
 function distToSegmentSquared(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
   const l2 = (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1);
@@ -28,15 +29,15 @@ function getEntityTypeLabel(type: string): string {
     case 'LINE': return 'Çizgi (LINE)';
     case 'LWPOLYLINE': return 'Çoklu Çizgi (LWPOLYLINE)';
     case 'POLYLINE': return 'Çoklu Çizgi (POLYLINE)';
-    case 'SPLINE': return 'Eğri / Esnek Çizgi (SPLINE)';
+    case 'SPLINE': return 'Eğri Çizgi (SPLINE)';
     case 'CIRCLE': return 'Daire (CIRCLE)';
     case 'ARC': return 'Yay (ARC)';
     case 'TEXT': return 'Yazı (TEXT)';
     case 'MTEXT': return 'Çok Satırlı Metin (MTEXT)';
-    case '3DFACE': return '3D Yüzey (3DFACE)';
+    case '3DFACE': return '3B Yüzey (3DFACE)';
     case 'HATCH': return 'Tarama / Alan (HATCH)';
     case 'DIMENSION': return 'Ölçü Çizgisi (DIMENSION)';
-    case 'INSERT': return 'Blok Eklemleme (INSERT)';
+    case 'INSERT': return 'Blok Nesnesi (INSERT)';
     default: return type ? `${type}` : 'Bilinmeyen Obje';
   }
 }
@@ -212,6 +213,7 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
 }) => {
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [localCrs, setLocalCrs] = useState<string>('NONE');
+  const [textEncoding, setTextEncoding] = useState<CADTextEncoding>('auto');
   const [isParsing, setIsParsing] = useState(false);
   const [uploadMessage, setUploadMessage] = useState<string | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -299,9 +301,8 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
     setUploadMessage(`Dosya seçildi: ${file.name}`);
   };
 
-  const handleParse = async () => {
-    if (!pendingFile) return;
-    const ext = pendingFile.name.split('.').pop()?.toUpperCase() || 'CAD';
+  const parseWithEncoding = async (fileToParse: File, encodingToUse: CADTextEncoding, resetViewport: boolean) => {
+    const ext = fileToParse.name.split('.').pop()?.toUpperCase() || 'CAD';
     setIsParsing(true);
     setParseError(null);
     setCadDiagnostic(null);
@@ -314,16 +315,20 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
     );
 
     try {
-      const result = await parseCADFile(pendingFile);
+      const result = await parseCADFile(fileToParse, { encoding: encodingToUse });
 
       updateDxfData(result.parsed);
-      propsSetDxfFileName?.(pendingFile.name);
+      propsSetDxfFileName?.(fileToParse.name);
       updateLayers(result.extractedLayers);
       setParseWarnings(result.warnings || []);
       setCanExportV7(Boolean(result.stats.canExportV7Dgn));
 
-      setZoom(1);
-      setPan({ x: 0, y: 0 });
+      if (resetViewport) {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      }
+      setSelectedEntity(null);
+      setSelectedEntityInfo(null);
       setUploadMessage(
         `${result.format} açıldı: ${result.extractedLayers.length} katman, ${result.stats.entityCount} obje bulundu.`
       );
@@ -340,6 +345,18 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
       setUploadMessage(null);
     } finally {
       setIsParsing(false);
+    }
+  };
+
+  const handleParse = async () => {
+    if (!pendingFile) return;
+    await parseWithEncoding(pendingFile, textEncoding, true);
+  };
+
+  const handleEncodingChange = async (nextEncoding: CADTextEncoding) => {
+    setTextEncoding(nextEncoding);
+    if (pendingFile && isParsed && !isParsing) {
+      await parseWithEncoding(pendingFile, nextEncoding, false);
     }
   };
 
@@ -616,7 +633,7 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
               ctx.rotate(rotRad);
             }
 
-            ctx.font = `${fontCanvasPx}px sans-serif`;
+            ctx.font = `${fontCanvasPx}px Inter, "Segoe UI", "Noto Sans", system-ui, sans-serif`;
             ctx.textBaseline = 'bottom';
             ctx.fillText(rawStr, 0, 0);
             ctx.restore();
@@ -753,8 +770,8 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
 
     // Basic props
     details.push({ label: 'Obje Tipi', value: getEntityTypeLabel(entity.type) });
-    details.push({ label: 'Katman (Layer)', value: entity.layer || '0 (Varsayılan)' });
-    details.push({ label: 'Renk (ACI / Hex)', value: colorVal !== undefined ? `ACI ${colorVal} (${colorHex})` : 'Katmandan (ByLayer)' });
+    details.push({ label: 'Katman', value: entity.layer || '0 (Varsayılan)' });
+    details.push({ label: 'Renk Kodu', value: colorVal !== undefined ? `ACI ${colorVal} (${colorHex})` : 'Katman Rengi (Varsayılan)' });
 
     if (entity.lineWeight || layerObj?.lineWeight) {
       const lw = entity.lineWeight || layerObj?.lineWeight;
@@ -785,7 +802,7 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
           totalLen += Math.hypot(vB.x - vA.x, vB.y - vA.y, (vB.z || 0) - (vA.z || 0));
         }
         details.push({ label: 'Köşe (Nokta) Sayısı', value: `${entity.vertices.length} adet` });
-        details.push({ label: 'Kapalı Geometri (Poligon)', value: (entity.shape || entity.closed || entity.type === '3DFACE') ? 'Evet' : 'Hayır' });
+        details.push({ label: 'Kapalı Alan (Poligon)', value: (entity.shape || entity.closed || entity.type === '3DFACE') ? 'Evet' : 'Hayır' });
         details.push({ label: 'Toplam Uzunluk', value: `${totalLen.toFixed(3)} m` });
         const sampleZ = entity.vertices[0]?.z ?? entity.elevation;
         if (typeof sampleZ === 'number' && Number.isFinite(sampleZ)) {
@@ -1175,26 +1192,49 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
             </label>
           </div>
 
-          {/* 2. Projeksiyon Tanımlayıcı (İsteğe Bağlı) */}
-          <div className="bg-white border border-slate-300 rounded-2xl p-2.5 shrink-0 shadow-sm space-y-1">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                <Compass size={13} className="text-indigo-600" />
-                2. Projeksiyon / CRS
-              </h3>
-              <span className="text-[10px] text-slate-500 font-medium">İsteğe Bağlı</span>
+          {/* 2. Projeksiyon & Türkçe Karakter Kodlaması */}
+          <div className="bg-white border border-slate-300 rounded-2xl p-2.5 shrink-0 shadow-sm space-y-2">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <Compass size={13} className="text-indigo-600" />
+                  2. Projeksiyon / CRS
+                </h3>
+                <span className="text-[10px] text-slate-500 font-medium">İsteğe Bağlı</span>
+              </div>
+              <select
+                value={crs}
+                onChange={(e) => updateCrs(e.target.value)}
+                className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-cyan-500"
+              >
+                {CRS_LIST.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
             </div>
-            <select
-              value={crs}
-              onChange={(e) => updateCrs(e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-cyan-500"
-            >
-              {CRS_LIST.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+
+            <div className="space-y-1 pt-1 border-t border-slate-200">
+              <div className="flex items-center justify-between">
+                <label htmlFor="cad-encoding-select" className="text-[11px] font-semibold text-slate-700">
+                  Karakter Kodlaması
+                </label>
+                <span className="text-[10px] text-slate-500">Türkçe Metinler</span>
+              </div>
+              <select
+                id="cad-encoding-select"
+                value={textEncoding}
+                onChange={(e) => handleEncodingChange(e.target.value as CADTextEncoding)}
+                disabled={isParsing}
+                className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1 text-xs text-slate-900 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
+              >
+                <option value="auto">Otomatik (UTF-8 / Türkçe)</option>
+                <option value="windows-1254">Windows-1254 (Türkçe ANSI)</option>
+                <option value="utf-8">UTF-8</option>
+                <option value="cp857">DOS (CP857)</option>
+              </select>
+            </div>
           </div>
 
           {/* 3. Dosyayı Aç / Ayrıştır Butonu */}
@@ -1366,11 +1406,11 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
                   onChange={(e) => setBasemap(e.target.value as any)}
                   className="bg-transparent text-xs text-slate-800 font-medium outline-none cursor-pointer"
                 >
-                  <option value="none" className="bg-white text-slate-900">Uydu Altlığı: Kapalı</option>
+                  <option value="none" className="bg-white text-slate-900">Uydu Altlığı: Kapalı (Sadece Çizim)</option>
                   <option value="hybrid" className="bg-white text-slate-900">Uydu Hibrit (Google)</option>
                   <option value="satellite" className="bg-white text-slate-900">Uydu Saf (Google)</option>
-                  <option value="esri" className="bg-white text-slate-900">Esri World Imagery</option>
-                  <option value="street" className="bg-white text-slate-900">Sokak Haritası (OSM)</option>
+                  <option value="esri" className="bg-white text-slate-900">Esri Uydu Görüntüsü</option>
+                  <option value="street" className="bg-white text-slate-900">Sokak Haritası (OpenStreetMap)</option>
                 </select>
               </div>
 

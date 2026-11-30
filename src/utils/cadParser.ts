@@ -6,7 +6,11 @@
  */
 import initGdalJs from 'gdal3.js';
 import DwgWorker from '../workers/dwg-worker?worker';
-import { fixTurkishDxfText } from './cadGeometry';
+import {
+  CADTextEncoding,
+  decodeCADBytes,
+  fixTurkishDxfText,
+} from './cadGeometry';
 import { parseDXFBuffer, ExtractedLayer } from './dxfUtils';
 import {
   CADDiagnosticError,
@@ -19,7 +23,11 @@ import {
 } from './dgnHelper';
 
 export { CADDiagnosticError };
-export type { CADDiagnosticPayload, CADFileSignatureInfo };
+export type { CADDiagnosticPayload, CADFileSignatureInfo, CADTextEncoding };
+
+export interface CADParseOptions {
+  encoding?: CADTextEncoding;
+}
 
 export type CADFormat = 'DXF' | 'DWG' | 'DGN';
 
@@ -106,10 +114,10 @@ function computeMTextRotationDeg(entity: any): number {
   return 0;
 }
 
-function normalizeDwgEntity(entity: any): any | null {
+function normalizeDwgEntity(entity: any, encoding: CADTextEncoding = 'auto'): any | null {
   if (!entity || !entity.type) return null;
 
-  const layer = fixTurkishDxfText(entity.layer || '0') || '0';
+  const layer = fixTurkishDxfText(entity.layer || '0', encoding) || '0';
   const color = resolveDwgEntityColor(entity);
   const lineWeight = typeof entity.lineweight === 'number' ? entity.lineweight : entity.lineWeight;
   const base: any = {
@@ -226,7 +234,7 @@ function normalizeDwgEntity(entity: any): any | null {
       const startPoint = entity.startPoint ? { ...entity.startPoint, z } : undefined;
       return {
         ...base,
-        text: fixTurkishDxfText(entity.text),
+        text: fixTurkishDxfText(entity.text, encoding),
         startPoint,
         position: startPoint,
         height: entity.textHeight,
@@ -236,7 +244,7 @@ function normalizeDwgEntity(entity: any): any | null {
     case 'MTEXT': {
       return {
         ...base,
-        text: fixTurkishDxfText(entity.text),
+        text: fixTurkishDxfText(entity.text, encoding),
         position: entity.insertionPoint || entity.position,
         height: entity.textHeight,
         rotation: computeMTextRotationDeg(entity),
@@ -244,7 +252,7 @@ function normalizeDwgEntity(entity: any): any | null {
     }
     case 'ATTRIB': {
       const txtObj = entity.text && typeof entity.text === 'object' ? entity.text : null;
-      const textVal = fixTurkishDxfText(txtObj ? txtObj.text : entity.text);
+      const textVal = fixTurkishDxfText(txtObj ? txtObj.text : entity.text, encoding);
       const sp = txtObj?.startPoint || entity.startPoint || entity.position;
       const z = typeof txtObj?.elevation === 'number' && Number.isFinite(txtObj.elevation)
         ? txtObj.elevation
@@ -252,7 +260,7 @@ function normalizeDwgEntity(entity: any): any | null {
       return {
         ...base,
         text: textVal,
-        tag: fixTurkishDxfText(entity.tag),
+        tag: fixTurkishDxfText(entity.tag, encoding),
         startPoint: sp ? { ...sp, z } : undefined,
         position: sp ? { ...sp, z } : undefined,
         height: txtObj?.textHeight ?? entity.textHeight,
@@ -261,11 +269,11 @@ function normalizeDwgEntity(entity: any): any | null {
     }
     case 'INSERT': {
       const attribs = Array.isArray(entity.attribs)
-        ? entity.attribs.map((a: any) => normalizeDwgEntity(a)).filter(Boolean)
+        ? entity.attribs.map((a: any) => normalizeDwgEntity(a, encoding)).filter(Boolean)
         : [];
       return {
         ...base,
-        name: fixTurkishDxfText(entity.name),
+        name: fixTurkishDxfText(entity.name, encoding),
         position: entity.insertionPoint || entity.position,
         xScale: entity.xScale ?? 1,
         yScale: entity.yScale ?? 1,
@@ -283,7 +291,7 @@ function normalizeDwgEntity(entity: any): any | null {
   }
 }
 
-async function parseDWGFile(file: File): Promise<CADParseResult> {
+async function parseDWGFile(file: File, encoding: CADTextEncoding = 'auto'): Promise<CADParseResult> {
   const buffer = await file.arrayBuffer();
   const wasmBasePath = getWasmBaseUrl();
 
@@ -315,7 +323,7 @@ async function parseDWGFile(file: File): Promise<CADParseResult> {
 
   const rawLayers: any[] = Array.isArray(rawPayload?.layers) ? rawPayload.layers : [];
   for (const l of rawLayers) {
-    const fixedName = fixTurkishDxfText(l?.name || '0') || '0';
+    const fixedName = fixTurkishDxfText(l?.name || '0', encoding) || '0';
     if (seenLayerNames.has(fixedName)) continue;
     seenLayerNames.add(fixedName);
 
@@ -351,7 +359,7 @@ async function parseDWGFile(file: File): Promise<CADParseResult> {
 
   const normalizedEntities: any[] = [];
   for (const rawEnt of rawPayload?.entities || []) {
-    const norm = normalizeDwgEntity(rawEnt);
+    const norm = normalizeDwgEntity(rawEnt, encoding);
     if (!norm) continue;
     normalizedEntities.push(norm);
     if (norm.layer && !seenLayerNames.has(norm.layer)) {
@@ -363,12 +371,12 @@ async function parseDWGFile(file: File): Promise<CADParseResult> {
 
   const blocksDict: Record<string, any> = {};
   for (const rawBlock of rawPayload?.blocks || []) {
-    const blockName = fixTurkishDxfText(rawBlock?.name);
+    const blockName = fixTurkishDxfText(rawBlock?.name, encoding);
     if (!blockName) continue;
     blocksDict[blockName] = {
       name: blockName,
       position: rawBlock.basePoint || { x: 0, y: 0, z: 0 },
-      entities: (rawBlock.entities || []).map((e: any) => normalizeDwgEntity(e)).filter(Boolean),
+      entities: (rawBlock.entities || []).map((e: any) => normalizeDwgEntity(e, encoding)).filter(Boolean),
     };
   }
 
@@ -413,8 +421,14 @@ function buildCADResultFromGeoJson(
   format: CADFormat,
   versionLabel: string,
   extraWarnings: string[] = [],
-  options: { canExportV7Dgn?: boolean; detectedSignatureLabel?: string; autoRecovered?: boolean } = {}
+  options: {
+    canExportV7Dgn?: boolean;
+    detectedSignatureLabel?: string;
+    autoRecovered?: boolean;
+    encoding?: CADTextEncoding;
+  } = {}
 ): CADParseResult {
+  const encoding = options.encoding || 'auto';
   const features: any[] = Array.isArray(geojson?.features) ? geojson.features : [];
   const entities: any[] = [];
   const layerDict: Record<string, any> = {};
@@ -439,7 +453,10 @@ function buildCADResultFromGeoJson(
 
   const emitGeometry = (geom: any, props: any, layerName: string, color?: number, lineWeight?: number) => {
     if (!geom) return;
-    const textProp = props?.Text !== undefined && props?.Text !== null ? fixTurkishDxfText(String(props.Text)).trim() : '';
+    const textProp =
+      props?.Text !== undefined && props?.Text !== null
+        ? fixTurkishDxfText(String(props.Text), encoding).trim()
+        : '';
 
     switch (geom.type) {
       case 'Point': {
@@ -558,10 +575,10 @@ function buildCADResultFromGeoJson(
     const props = feat?.properties || {};
     const rawLayer =
       props.Layer !== undefined && props.Layer !== null && String(props.Layer).trim() !== ''
-        ? fixTurkishDxfText(String(props.Layer))
+        ? fixTurkishDxfText(String(props.Layer), encoding)
         : props.Level !== undefined && props.Level !== null
-          ? `Level ${props.Level}`
-          : 'Level 1';
+          ? `Seviye ${props.Level}`
+          : 'Seviye 1';
 
     const colorIdx = typeof props.ColorIndex === 'number' && props.ColorIndex > 0 ? props.ColorIndex : undefined;
     const lineWeight = typeof props.Weight === 'number' && props.Weight > 0 ? props.Weight * 25 : undefined;
@@ -604,7 +621,12 @@ async function parseViaGdalVector(
   format: CADFormat,
   versionLabel: string,
   extraWarnings: string[] = [],
-  options: { canExportV7Dgn?: boolean; detectedSignatureLabel?: string; autoRecovered?: boolean } = {}
+  options: {
+    canExportV7Dgn?: boolean;
+    detectedSignatureLabel?: string;
+    autoRecovered?: boolean;
+    encoding?: CADTextEncoding;
+  } = {}
 ): Promise<CADParseResult> {
   const Gdal = await getGdalInstance();
   const opened = await Gdal.open(file);
@@ -619,11 +641,12 @@ async function parseViaGdalVector(
     throw new Error('GDAL veri seti açılamadı veya dosya boş.');
   }
 
+  const encoding = options.encoding || 'auto';
   let geojson: any;
   try {
     const outPath = await Gdal.ogr2ogr(dataset, ['-f', 'GeoJSON', '-skipfailures']);
     const bytes = await Gdal.getFileBytes(outPath);
-    const text = new TextDecoder('utf-8').decode(bytes);
+    const text = decodeCADBytes(bytes, encoding);
     geojson = JSON.parse(text);
   } finally {
     await Gdal.close(dataset).catch(() => {});
@@ -632,7 +655,11 @@ async function parseViaGdalVector(
   return buildCADResultFromGeoJson(geojson, format, versionLabel, extraWarnings, options);
 }
 
-async function parseDGNFile(file: File, signature?: CADFileSignatureInfo): Promise<CADParseResult> {
+async function parseDGNFile(
+  file: File,
+  signature?: CADFileSignatureInfo,
+  encoding: CADTextEncoding = 'auto'
+): Promise<CADParseResult> {
   const sig = signature || (await inspectCADFileSignature(file));
   if (sig.kind === 'DGN_V8') {
     throw buildDgnV8DiagnosticError(file, sig);
@@ -641,13 +668,15 @@ async function parseDGNFile(file: File, signature?: CADFileSignatureInfo): Promi
   return parseViaGdalVector(file, 'DGN', 'MicroStation V7 DGN', [], {
     canExportV7Dgn: true,
     detectedSignatureLabel: sig.label,
+    encoding,
   });
 }
 
 async function recoverWithGdalFallback(
   file: File,
   sig: CADFileSignatureInfo,
-  originalError: unknown
+  originalError: unknown,
+  encoding: CADTextEncoding = 'auto'
 ): Promise<CADParseResult> {
   // Check if file is actually MicroStation V8 DGN
   if (sig.kind === 'DGN_V8') {
@@ -685,6 +714,7 @@ async function recoverWithGdalFallback(
           canExportV7Dgn: true,
           detectedSignatureLabel: sig.label,
           autoRecovered: true,
+          encoding,
         }
       );
       if (recovered.stats.entityCount > 0) {
@@ -717,7 +747,11 @@ async function recoverWithGdalFallback(
  * Unified entry point for parsing .dxf, .dwg, or .dgn CAD files (with automatic
  * binary signature detection, GDAL-JS fallback conversion, and V8 diagnostics).
  */
-export async function parseCADFile(file: File): Promise<CADParseResult> {
+export async function parseCADFile(
+  file: File,
+  options: CADParseOptions = {}
+): Promise<CADParseResult> {
+  const encoding = options.encoding || 'auto';
   const sig = await inspectCADFileSignature(file);
   const declaredFormat = detectFormat(file);
 
@@ -730,7 +764,7 @@ export async function parseCADFile(file: File): Promise<CADParseResult> {
   if (sig.kind === 'DWG') {
     const targetFile = sig.extension === 'dwg' ? file : cloneFileWithExtension(file, 'dwg');
     try {
-      const res = await parseDWGFile(targetFile);
+      const res = await parseDWGFile(targetFile, encoding);
       if (sig.extension !== 'dwg') {
         res.warnings.unshift(
           `Dosya uzantısı .${sig.extension} olmasına rağmen içeriği ${sig.label} olarak algılandı ve otomatik dönüştürülerek açıldı.`
@@ -740,14 +774,14 @@ export async function parseCADFile(file: File): Promise<CADParseResult> {
       res.stats.detectedSignatureLabel = sig.label;
       return res;
     } catch (err) {
-      return recoverWithGdalFallback(file, sig, err);
+      return recoverWithGdalFallback(file, sig, err, encoding);
     }
   }
 
   if (sig.kind === 'DXF_ASCII') {
     try {
       const buffer = await file.arrayBuffer();
-      const { parsed, extractedLayers } = parseDXFBuffer(buffer);
+      const { parsed, extractedLayers } = parseDXFBuffer(buffer, encoding);
       const warnings: string[] = [];
       const mismatched = sig.extension !== 'dxf';
       if (mismatched) {
@@ -778,7 +812,7 @@ export async function parseCADFile(file: File): Promise<CADParseResult> {
         },
       };
     } catch (err) {
-      return recoverWithGdalFallback(file, sig, err);
+      return recoverWithGdalFallback(file, sig, err, encoding);
     }
   }
 
@@ -811,18 +845,19 @@ export async function parseCADFile(file: File): Promise<CADParseResult> {
         canExportV7Dgn: true,
         detectedSignatureLabel: sig.label,
         autoRecovered: true,
+        encoding,
       });
     } catch (err) {
-      return recoverWithGdalFallback(file, sig, err);
+      return recoverWithGdalFallback(file, sig, err, encoding);
     }
   }
 
   // 3. Declared DWG fallback if signature was ambiguous
   if (declaredFormat === 'DWG') {
     try {
-      return await parseDWGFile(file);
+      return await parseDWGFile(file, encoding);
     } catch (err) {
-      return recoverWithGdalFallback(file, sig, err);
+      return recoverWithGdalFallback(file, sig, err, encoding);
     }
   }
 
@@ -830,7 +865,7 @@ export async function parseCADFile(file: File): Promise<CADParseResult> {
   if (declaredFormat === 'DXF') {
     try {
       const buffer = await file.arrayBuffer();
-      const { parsed, extractedLayers } = parseDXFBuffer(buffer);
+      const { parsed, extractedLayers } = parseDXFBuffer(buffer, encoding);
       const warnings: string[] = [];
       if (!parsed?.entities?.length) {
         warnings.push('DXF dosyasında çizim objesi bulunamadı.');
@@ -851,14 +886,14 @@ export async function parseCADFile(file: File): Promise<CADParseResult> {
         },
       };
     } catch (err) {
-      return recoverWithGdalFallback(file, sig, err);
+      return recoverWithGdalFallback(file, sig, err, encoding);
     }
   }
 
   // 5. MicroStation V7 DGN (or unknown binary probed via GDAL-JS)
   try {
     const targetDgn = sig.extension === 'dgn' ? file : cloneFileWithExtension(file, 'dgn');
-    const res = await parseDGNFile(targetDgn, sig);
+    const res = await parseDGNFile(targetDgn, sig, encoding);
     if (sig.extension !== 'dgn') {
       res.warnings.unshift(
         `Dosya uzantısı .${sig.extension} olmasına rağmen V7 DGN olarak algılandı ve otomatik açıldı.`
@@ -867,6 +902,6 @@ export async function parseCADFile(file: File): Promise<CADParseResult> {
     }
     return res;
   } catch (err) {
-    return recoverWithGdalFallback(file, sig, err);
+    return recoverWithGdalFallback(file, sig, err, encoding);
   }
 }
