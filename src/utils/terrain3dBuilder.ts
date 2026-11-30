@@ -66,21 +66,24 @@ const WORLD_MAX_SPAN = 120;
 const TARGET_MAX_GRID = 240;
 
 const HYPSO_STOPS = [
-  { pos: 0.0, color: [26, 130, 56] },    // Deep valley green
-  { pos: 0.2, color: [88, 178, 82] },    // Meadow green
-  { pos: 0.42, color: [224, 214, 114] }, // Warm ochre yellow
-  { pos: 0.65, color: [192, 134, 72] },  // Ridge tan
-  { pos: 0.84, color: [138, 74, 42] },   // High rock brown
-  { pos: 1.0, color: [242, 244, 248] },  // Peak snow
+  { pos: 0.0, color: [10, 76, 40] },     // Deep emerald valley floor
+  { pos: 0.16, color: [34, 142, 62] },   // Lush river-plain green
+  { pos: 0.34, color: [128, 190, 58] },  // Vivid meadow lime-green
+  { pos: 0.5, color: [228, 192, 66] },   // Crisp golden ochre
+  { pos: 0.68, color: [204, 118, 38] },  // Rich terracotta sienna
+  { pos: 0.85, color: [122, 58, 24] },   // Deep high-rock brown
+  { pos: 1.0, color: [236, 232, 224] },  // High ridge highlight
 ];
 
 const _tmpColor = new THREE.Color();
 
 export function sampleHypsometricColor(tNorm: number): [number, number, number] {
-  const val = Math.max(0, Math.min(1, tNorm));
-  let r = 242;
-  let g = 244;
-  let b = 248;
+  const clamped = Math.max(0, Math.min(1, tNorm));
+  // Subtle S-curve contrast boost to sharpen elevation band transitions
+  const val = clamped * clamped * (3 - 2 * clamped) * 0.35 + clamped * 0.65;
+  let r = 236;
+  let g = 232;
+  let b = 224;
   for (let s = 0; s < HYPSO_STOPS.length - 1; s++) {
     const s1 = HYPSO_STOPS[s];
     const s2 = HYPSO_STOPS[s + 1];
@@ -292,7 +295,25 @@ export function buildTerrainMeshBuffers(grid: Terrain3DGrid): {
   const totalVerts = gridW * gridH;
   const positions = new Float32Array(totalVerts * 3);
   const colors = new Float32Array(totalVerts * 3);
-  const range = Math.max(0.01, maxElev - minElev);
+
+  // Compute robust 2%–98% elevation range so outlier peaks/pits do not wash out active terrain contrast
+  const validElevs: number[] = [];
+  for (let i = 0; i < totalVerts; i++) {
+    const v = elevations[i];
+    if (!isNaN(v)) validElevs.push(v);
+  }
+  let colorMin = minElev;
+  let colorMax = maxElev;
+  if (validElevs.length >= 20) {
+    validElevs.sort((a, b) => a - b);
+    const pLow = validElevs[Math.floor(validElevs.length * 0.02)];
+    const pHigh = validElevs[Math.min(validElevs.length - 1, Math.floor(validElevs.length * 0.98))];
+    if (pHigh - pLow > 0.25) {
+      colorMin = pLow;
+      colorMax = pHigh;
+    }
+  }
+  const colorRange = Math.max(0.01, colorMax - colorMin);
 
   const halfW = worldWidth * 0.5;
   const halfD = worldDepth * 0.5;
@@ -314,7 +335,7 @@ export function buildTerrainMeshBuffers(grid: Terrain3DGrid): {
       positions[i * 3 + 2] = wz;
 
       if (valid) {
-        const [r, g, b] = sampleHypsometricColor((elev - minElev) / range);
+        const [r, g, b] = sampleHypsometricColor((elev - colorMin) / colorRange);
         colors[i * 3] = r;
         colors[i * 3 + 1] = g;
         colors[i * 3 + 2] = b;

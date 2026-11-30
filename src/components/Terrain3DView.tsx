@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   ChevronDown,
   ChevronUp,
@@ -10,7 +9,6 @@ import {
   SkipBack,
   SkipForward,
   Compass,
-  Grid,
   Droplets,
   Mountain,
   AlertTriangle,
@@ -87,6 +85,11 @@ interface CursorReadout {
 // Pre-allocated math helpers (Zero GC in render loop)
 const _rayMouse = new THREE.Vector2();
 const _raycaster = new THREE.Raycaster();
+const _zoomAnchor = new THREE.Vector3();
+const _zoomCamPrev = new THREE.Vector3();
+const _zoomForward = new THREE.Vector3();
+const _zoomGroundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const _zoomWorldUp = new THREE.Vector3(0, 1, 0);
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -122,22 +125,16 @@ function disposeObject3DTree(root: THREE.Object3D) {
 function createStaticSourceBeaconGroup(): THREE.Group {
   const group = new THREE.Group();
 
-  const ringMat = new THREE.MeshStandardMaterial({
+  const ringMat = new THREE.MeshLambertMaterial({
     color: 0x06b6d4,
-    roughness: 0.35,
-    metalness: 0.4,
   });
-  const stemMat = new THREE.MeshStandardMaterial({
+  const stemMat = new THREE.MeshLambertMaterial({
     color: 0xe2e8f0,
-    roughness: 0.28,
-    metalness: 0.72,
   });
-  const headMat = new THREE.MeshStandardMaterial({
+  const headMat = new THREE.MeshLambertMaterial({
     color: 0x22d3ee,
     emissive: 0x0891b2,
-    emissiveIntensity: 0.6,
-    roughness: 0.2,
-    metalness: 0.15,
+    emissiveIntensity: 0.45,
   });
 
   const base = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.35, 0.35, 24), ringMat);
@@ -161,20 +158,14 @@ function createStructureGroup(
   yawRad: number
 ): THREE.Group {
   const group = new THREE.Group();
-  const concreteMat = new THREE.MeshStandardMaterial({
+  const concreteMat = new THREE.MeshLambertMaterial({
     color: 0xd97706,
-    roughness: 0.65,
-    metalness: 0.12,
   });
-  const deckMat = new THREE.MeshStandardMaterial({
+  const deckMat = new THREE.MeshLambertMaterial({
     color: isBridge ? 0xf59e0b : 0xfbbf24,
-    roughness: 0.42,
-    metalness: 0.25,
   });
-  const railMat = new THREE.MeshStandardMaterial({
+  const railMat = new THREE.MeshLambertMaterial({
     color: 0xfef3c7,
-    roughness: 0.3,
-    metalness: 0.6,
   });
 
   const span = Math.max(2.6, widthWorld);
@@ -250,7 +241,6 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
   const [showSections, setShowSections] = useState<boolean>(true);
   const [showStructures, setShowStructures] = useState<boolean>(true);
   const [showStudyArea, setShowStudyArea] = useState<boolean>(true);
-  const [showWireframe, setShowWireframe] = useState<boolean>(false);
   const [isDockCollapsed, setIsDockCollapsed] = useState<boolean>(false);
   const [isPlaying3D, setIsPlaying3D] = useState<boolean>(false);
   const [cursorInfo, setCursorInfo] = useState<CursorReadout | null>(null);
@@ -268,7 +258,6 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     controls: OrbitControls | null;
     terrainRootGroup: THREE.Group | null;
     terrainMesh: THREE.Mesh | null;
-    wireframeMesh: THREE.Mesh | null;
     skirtMesh: THREE.Mesh | null;
     waterMesh: THREE.Mesh | null;
     vectorGroup: THREE.Group | null;
@@ -288,7 +277,6 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     controls: null,
     terrainRootGroup: null,
     terrainMesh: null,
-    wireframeMesh: null,
     skirtMesh: null,
     waterMesh: null,
     vectorGroup: null,
@@ -472,7 +460,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 0.96;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -484,17 +472,10 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     scene.background = new THREE.Color(0x0b111a);
     scene.fog = new THREE.FogExp2(0x0b111a, 0.0017);
 
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
-    scene.environment = envTarget.texture;
-    roomEnv.dispose();
-    pmremGenerator.dispose();
-
     const camera = new THREE.PerspectiveCamera(
       45,
       (mountEl.clientWidth || 960) / Math.max(1, mountEl.clientHeight || 600),
-      0.5,
+      0.25,
       1200
     );
 
@@ -505,18 +486,20 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     controls.target.copy(initCam.target);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
+    controls.zoomToCursor = true;
+    controls.zoomSpeed = 1.2;
     controls.minPolarAngle = 0.06;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
-    controls.minDistance = 14;
-    controls.maxDistance = 320;
+    controls.minDistance = 2.5;
+    controls.maxDistance = 360;
     controls.update();
 
-    // 3-Point Warm / Cool Lighting Rig
-    const hemiLight = new THREE.HemisphereLight(0x9bd1ff, 0x26201a, 0.8);
+    // Matte diffuse 3-point lighting rig (no specular glare / no IBL reflections)
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x26201a, 0.72);
     hemiLight.position.set(0, 120, 0);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff3de, 1.5);
+    const keyLight = new THREE.DirectionalLight(0xfff5e4, 1.15);
     keyLight.position.set(-75, 110, -55);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
@@ -532,7 +515,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     }
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.42);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.28);
     rimLight.position.set(85, 55, 80);
     scene.add(rimLight);
 
@@ -553,10 +536,8 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     terrGeo.computeBoundingBox();
     terrGeo.computeBoundingSphere();
 
-    const terrMat = new THREE.MeshStandardMaterial({
+    const terrMat = new THREE.MeshLambertMaterial({
       vertexColors: true,
-      roughness: 0.88,
-      metalness: 0.04,
       side: THREE.DoubleSide,
     });
     const terrainMesh = new THREE.Mesh(terrGeo, terrMat);
@@ -565,19 +546,6 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     terrainMesh.layers.enable(1);
     terrainRootGroup.add(terrainMesh);
 
-    const wireMat = new THREE.MeshBasicMaterial({
-      color: 0xe2e8f0,
-      wireframe: true,
-      transparent: true,
-      opacity: 0.16,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    const wireframeMesh = new THREE.Mesh(terrGeo, wireMat);
-    wireframeMesh.visible = showWireframe;
-    terrainRootGroup.add(wireframeMesh);
-
     let skirtMesh: THREE.Mesh | null = null;
     if (skirtBuf) {
       const skirtGeo = new THREE.BufferGeometry();
@@ -585,10 +553,8 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
       skirtGeo.setAttribute('color', new THREE.BufferAttribute(skirtBuf.colors, 3));
       skirtGeo.setIndex(new THREE.BufferAttribute(skirtBuf.indices, 1));
       skirtGeo.computeVertexNormals();
-      const skirtMat = new THREE.MeshStandardMaterial({
+      const skirtMat = new THREE.MeshLambertMaterial({
         vertexColors: true,
-        roughness: 0.92,
-        metalness: 0.05,
         side: THREE.DoubleSide,
       });
       skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
@@ -596,12 +562,10 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     }
 
     const waterGeo = new THREE.BufferGeometry();
-    const waterMat = new THREE.MeshStandardMaterial({
+    const waterMat = new THREE.MeshLambertMaterial({
       vertexColors: true,
       transparent: true,
       opacity: 0.78,
-      roughness: 0.16,
-      metalness: 0.12,
       side: THREE.DoubleSide,
       depthWrite: false,
       polygonOffset: true,
@@ -611,6 +575,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     const waterMesh = new THREE.Mesh(waterGeo, waterMat);
     waterMesh.renderOrder = 5;
     waterMesh.visible = showWater;
+    waterMesh.layers.enable(1);
     terrainRootGroup.add(waterMesh);
 
     const vectorGroup = new THREE.Group();
@@ -627,7 +592,6 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
       controls,
       terrainRootGroup,
       terrainMesh,
-      wireframeMesh,
       skirtMesh,
       waterMesh,
       vectorGroup,
@@ -819,8 +783,107 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
 
     const onPointerLeave = () => setCursorInfo(null);
 
+    // Raycast-anchored wheel zoom toward the exact 3D terrain/water location under the mouse cursor
+    const onWheel = (ev: WheelEvent) => {
+      if (ev.deltaY === 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+
+      sceneRefs.current.isAnimatingCam = false;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+
+      _rayMouse.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      _rayMouse.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+
+      const tMesh = sceneRefs.current.terrainMesh;
+      const wMesh = sceneRefs.current.waterMesh;
+      _raycaster.layers.set(1);
+      _raycaster.setFromCamera(_rayMouse, camera);
+
+      let hasAnchor = false;
+      if (wMesh && wMesh.visible && wMesh.geometry.index) {
+        const wHits = _raycaster.intersectObject(wMesh, false);
+        if (wHits.length > 0) {
+          _zoomAnchor.copy(wHits[0].point);
+          hasAnchor = true;
+        }
+      }
+      if (!hasAnchor && tMesh) {
+        const tHits = _raycaster.intersectObject(tMesh, false);
+        if (tHits.length > 0) {
+          _zoomAnchor.copy(tHits[0].point);
+          hasAnchor = true;
+        }
+      }
+      if (!hasAnchor) {
+        _zoomGroundPlane.set(_zoomWorldUp, -controls.target.y);
+        if (_raycaster.ray.intersectPlane(_zoomGroundPlane, _zoomAnchor)) {
+          hasAnchor = true;
+        } else {
+          const fallbackDist = Math.max(20, camera.position.distanceTo(controls.target));
+          _zoomAnchor.copy(_raycaster.ray.origin).addScaledVector(_raycaster.ray.direction, fallbackDist);
+          hasAnchor = true;
+        }
+      }
+      if (!hasAnchor) return;
+
+      const distToAnchor = camera.position.distanceTo(_zoomAnchor);
+      if (distToAnchor < 1e-4) return;
+
+      const deltaNorm =
+        ev.deltaMode === 1 ? ev.deltaY * 32 : ev.deltaMode === 2 ? ev.deltaY * 120 : ev.deltaY;
+      const clampedDelta = THREE.MathUtils.clamp(deltaNorm, -180, 180);
+      const scale = Math.exp(clampedDelta * 0.00145);
+
+      const minSurfaceDist = 2.2;
+      const maxSurfaceDist = 360;
+      const newDist = THREE.MathUtils.clamp(distToAnchor * scale, minSurfaceDist, maxSurfaceDist);
+      if (Math.abs(newDist - distToAnchor) < 1e-5) return;
+
+      const ratio = newDist / distToAnchor;
+      _zoomCamPrev.copy(camera.position);
+      _zoomForward.subVectors(controls.target, _zoomCamPrev);
+      const prevTargetDist = Math.max(controls.minDistance, _zoomForward.length());
+      _zoomForward.normalize();
+
+      camera.position.lerpVectors(_zoomAnchor, _zoomCamPrev, ratio);
+
+      // Keep camera cleanly above terrain surface under camera XZ
+      const gridNow = terrainGridRef.current;
+      if (gridNow) {
+        const halfW = gridNow.worldWidth * 0.5;
+        const halfD = gridNow.worldDepth * 0.5;
+        if (Math.abs(camera.position.x) <= halfW && Math.abs(camera.position.z) <= halfD) {
+          const [lat, lon] = worldXZToLatLon(gridNow, camera.position.x, camera.position.z);
+          const [gx, gy] = wgs84ToTerrainGridPixel(gridNow, lat, lon);
+          const elev = sampleElevationAtGrid(gridNow, gx, gy);
+          if (elev !== null) {
+            const minCamY =
+              (elev - gridNow.minElev) * gridNow.metersToWorld * sceneRefs.current.currentZExag + 0.65;
+            if (camera.position.y < minCamY) {
+              camera.position.y = minCamY;
+            }
+          }
+        }
+      }
+
+      // Keep camera orientation identical so cursor point stays pinned while maintaining healthy orbit radius
+      const nextTargetDist = THREE.MathUtils.clamp(
+        scale < 1 && prevTargetDist < 8 && distToAnchor > 12
+          ? distToAnchor * ratio
+          : prevTargetDist * ratio,
+        controls.minDistance,
+        controls.maxDistance
+      );
+      controls.target.copy(camera.position).addScaledVector(_zoomForward, nextTargetDist);
+      camera.updateMatrixWorld();
+      requestRender();
+    };
+
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+    renderer.domElement.addEventListener('wheel', onWheel, { passive: false, capture: true });
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
@@ -858,11 +921,11 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
 
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+      renderer.domElement.removeEventListener('wheel', onWheel, { capture: true });
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       disposeObject3DTree(scene);
-      envTarget.dispose();
       renderer.dispose();
       mountEl.innerHTML = '';
 
@@ -879,14 +942,6 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     sceneRefs.current.targetZExag = zExaggeration;
     sceneRefs.current.requestRender?.();
   }, [zExaggeration]);
-
-  // Sync wireframe visibility
-  useEffect(() => {
-    if (sceneRefs.current.wireframeMesh) {
-      sceneRefs.current.wireframeMesh.visible = showWireframe;
-      sceneRefs.current.requestRender?.();
-    }
-  }, [showWireframe]);
 
   // Sync water visibility
   useEffect(() => {
@@ -1396,19 +1451,6 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
                       İnceleme Alanı
                     </button>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() => setShowWireframe((v) => !v)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1 ${
-                      showWireframe
-                        ? 'bg-slate-700 text-white border-slate-500'
-                        : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
-                    }`}
-                  >
-                    <Grid size={12} />
-                    <span>Tel Kafes</span>
-                  </button>
                 </div>
               </div>
 
