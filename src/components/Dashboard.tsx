@@ -17,7 +17,7 @@ interface DashboardProps {
   onOpenSettings: () => void;
   onOpenDXFAnalysis: () => void;
   onOpenDEMGenerator?: () => void;
-  onOpenOneDAnalysis?: () => void;
+  onOpenHydrodynamicAnalysis?: () => void;
   isSimulating?: boolean;
   progress?: number;
 }
@@ -28,7 +28,7 @@ const Dashboard: React.FC<DashboardProps> = ({
   onOpenSettings,
   onOpenDXFAnalysis,
   onOpenDEMGenerator,
-  onOpenOneDAnalysis,
+  onOpenHydrodynamicAnalysis,
   isSimulating,
   progress,
 }) => {
@@ -96,7 +96,7 @@ const Dashboard: React.FC<DashboardProps> = ({
       <div className="space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
 
-          {/* 1. Statik Taşkın Simülasyonu (Bathtub Model) */}
+          {/* 1. Statik Taşkın Analizi (Çanak / Bathtub Modeli) */}
           <div className="bg-white border border-slate-300 hover:border-blue-500 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all space-y-4 flex flex-col justify-between group">
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
@@ -104,12 +104,12 @@ const Dashboard: React.FC<DashboardProps> = ({
                   <Waves size={24} />
                 </div>
                 <span className="text-xs font-bold text-blue-800 bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200">
-                  Bathtub Model
+                  Çanak / Bathtub Modeli
                 </span>
               </div>
               <div>
                 <h3 className="text-lg font-bold text-slate-900 group-hover:text-blue-700 transition-colors">
-                  Statik Taşkın Simülasyonu
+                  Statik Taşkın Analizi
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed mt-1">
                   Topografik yükseklik verileri (DEM) ve hidrolojik BFS bağlantı algoritması kullanarak belirlenen su seviyesi artışına göre çukur alan doldurma, taşkın yayılımı ve risk alanı hesaplaması.
@@ -121,12 +121,12 @@ const Dashboard: React.FC<DashboardProps> = ({
               onClick={() => onSelectMethod('bathtub')}
               className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm rounded-xl border border-blue-500 shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
             >
-              <span>Simülasyon Modülünü Aç</span>
+              <span>Statik Analiz Modülünü Aç</span>
               <ArrowRight size={16} />
             </button>
           </div>
 
-          {/* 2. 1B Dinamik Akış Analizi */}
+          {/* 2. Hidrodinamik Taşkın Analizi */}
           <div className="bg-white border border-slate-300 hover:border-emerald-500 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all space-y-4 flex flex-col justify-between group">
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
@@ -134,24 +134,24 @@ const Dashboard: React.FC<DashboardProps> = ({
                   <Activity size={24} />
                 </div>
                 <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
-                  1D Hydrodynamic Routing
+                  1B Kesit &amp; Enerji Çözücü
                 </span>
               </div>
               <div>
                 <h3 className="text-lg font-bold text-slate-900 group-hover:text-emerald-700 transition-colors">
-                  1B Dinamik Akış Analizi
+                  Hidrodinamik Taşkın Analizi
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed mt-1">
-                  DEM, Nehir Merkez Aksı ve Kıyı Çizgileri KML verileriyle otomatik enkesit çıkarma, Manning pürüzlülüğü ve Saint-Venant / normal derinlik hidrodinamik hesaplaması.
+                  DEM, Nehir Merkez Aksı ve Kıyı Çizgileri KML verileriyle otomatik enkesit çıkarma, Manning pürüzlülüğü ve Saint-Venant / enerji denklemi ile hidrodinamik taşkın hesaplaması.
                 </p>
               </div>
             </div>
 
             <button
-              onClick={() => onOpenOneDAnalysis && onOpenOneDAnalysis()}
+              onClick={() => onOpenHydrodynamicAnalysis && onOpenHydrodynamicAnalysis()}
               className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm rounded-xl border border-emerald-500 shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
             >
-              <span>1B Analiz Modülünü Aç</span>
+              <span>Hidrodinamik Analiz Modülünü Aç</span>
               <ArrowRight size={16} />
             </button>
           </div>

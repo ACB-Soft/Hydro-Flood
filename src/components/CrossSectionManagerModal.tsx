@@ -251,7 +251,7 @@ const CrossSectionManagerModalContent: React.FC<CrossSectionManagerModalProps> =
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="font-bold text-sm sm:text-base text-white">1B Enkesit Yönetimi & Silme</h3>
+                <h3 className="font-bold text-sm sm:text-base text-white">Hidrodinamik Enkesit Yönetimi &amp; Silme</h3>
                 <span className="bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold px-2 py-0.5 rounded-full">
                   {sections.length} Aktif Kesit
                 </span>

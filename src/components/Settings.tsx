@@ -174,7 +174,7 @@ const Settings: React.FC<SettingsProps> = ({ onClearAllCache }) => {
             </p>
           </div>
           <div className="bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-1">
-            <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Kayıtlı 2B DEM Verisi</p>
+            <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">Kayıtlı Arazi DEM Verisi</p>
             <p className="text-sm font-semibold text-slate-900 truncate" title={cacheStats?.demFileName || undefined}>
               {cacheStats?.hasDem ? cacheStats.demFileName || 'Aktif DEM Kayıtlı' : 'Yok'}
             </p>

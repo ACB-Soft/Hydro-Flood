@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 
 const About: React.FC = () => {
-  const [activeSection, setActiveSection] = useState<'1d' | '2d-bathtub' | 'tech' | 'faq'>('1d');
+  const [activeSection, setActiveSection] = useState<'hydrodynamic' | 'static-bathtub' | 'tech' | 'faq'>('hydrodynamic');
 
   return (
     <motion.div
@@ -44,44 +44,44 @@ const About: React.FC = () => {
           <div>
             <h2 className="text-xl sm:text-2xl font-bold text-slate-900 flex items-center gap-2">
               <HelpCircle className="text-cyan-700" size={24} />
-              Yardım & Teknik Dokümantasyon
+              Yardım &amp; Teknik Dokümantasyon
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 mt-1">
-              HydroFlood hidrolik analiz modülleri, kuramsal modeller ve adım adım kullanım rehberi.
+              HydroFlood taşkın analiz modülleri, kuramsal modeller ve adım adım kullanım rehberi.
             </p>
           </div>
           <div className="flex items-center gap-1.5 self-start sm:self-auto bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs font-semibold">
             <span className="px-2.5 py-1 text-slate-700">Versiyon 2.4</span>
-            <span className="px-2 py-0.5 bg-cyan-700 text-white rounded-lg text-[10px] uppercase font-bold tracking-wider">1B & 2B</span>
+            <span className="px-2 py-0.5 bg-cyan-700 text-white rounded-lg text-[10px] uppercase font-bold tracking-wider">Statik &amp; Hidrodinamik</span>
           </div>
         </div>
 
         {/* Section Navigation Tabs */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <button
-            id="tab-1d-guide"
-            onClick={() => setActiveSection('1d')}
+            id="tab-hydrodynamic-guide"
+            onClick={() => setActiveSection('hydrodynamic')}
             className={`py-2.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer border ${
-              activeSection === '1d'
+              activeSection === 'hydrodynamic'
                 ? 'bg-cyan-700 text-white border-cyan-800 shadow-sm'
                 : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
             }`}
           >
             <Waves size={16} />
-            <span>1B Hidrolik Analiz</span>
+            <span>Hidrodinamik Analiz</span>
           </button>
 
           <button
-            id="tab-2d-bathtub"
-            onClick={() => setActiveSection('2d-bathtub')}
+            id="tab-static-bathtub"
+            onClick={() => setActiveSection('static-bathtub')}
             className={`py-2.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer border ${
-              activeSection === '2d-bathtub'
+              activeSection === 'static-bathtub'
                 ? 'bg-cyan-700 text-white border-cyan-800 shadow-sm'
                 : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
             }`}
           >
             <Layers size={16} />
-            <span>2B Çanak (Bathtub)</span>
+            <span>Statik Analiz (Çanak)</span>
           </button>
 
           <button
@@ -112,10 +112,10 @@ const About: React.FC = () => {
         </div>
       </div>
 
-      {/* ==================== 1D ANALYSIS SECTION ==================== */}
-      {activeSection === '1d' && (
+      {/* ==================== HYDRODYNAMIC ANALYSIS SECTION ==================== */}
+      {activeSection === 'hydrodynamic' && (
         <div className="space-y-6">
-          {/* 1D Overview Card */}
+          {/* Hydrodynamic Overview Card */}
           <div className="bg-white border border-slate-300 rounded-2xl p-6 sm:p-8 space-y-4 shadow-sm">
             <div className="flex items-center gap-3">
               <div className="p-2.5 bg-cyan-100 rounded-xl border border-cyan-200 text-cyan-800">
@@ -123,16 +123,16 @@ const About: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-lg sm:text-xl font-bold text-slate-900">
-                  1 Boyutlu (1B) Hidrolik Analiz Modülü Nedir?
+                  Hidrodinamik Taşkın Analizi Modülü Nedir?
                 </h3>
                 <p className="text-xs sm:text-sm text-cyan-800 font-semibold">
-                  HEC-RAS Uyumlu Standart Adım Yöntemi (Standard Step Method) & Enerji Denklemi Çözücüsü
+                  1B Kesit Bazlı Standart Adım Yöntemi (Standard Step) &amp; Saint-Venant Enerji Çözücüsü
                 </p>
               </div>
             </div>
 
             <p className="text-sm text-slate-700 leading-relaxed">
-              1 Boyutlu Dinamik ve Kararlı Akış Analiz Modülü, doğal nehir yatakları ve taşkın kanalları boyunca su yüzü profilini (Water Surface Profile - WSP) <strong>Bernoulli Enerji Korunumu</strong> ve <strong>Manning Sürtünme Kaybı</strong> denklemlerini kullanarak çözen mühendislik aracıdır. 
+              Hidrodinamik Taşkın Analizi Modülü, doğal nehir yatakları ve taşkın kanalları boyunca su yüzü profilini (Water Surface Profile - WSP) <strong>Bernoulli Enerji Korunumu</strong>, <strong>Manning Sürtünme Kaybı</strong> ve <strong>Saint-Venant</strong> denklemlerini kullanarak çözen mühendislik aracıdır. 
               Enkesitler arasındaki enerji denge durumunu iteratif olarak hesaplayarak su kotlarını, akış hızlarını, Froude sayılarını ve taşkın sınırlarını hassas biçimde üretir.
             </p>
 
@@ -175,7 +175,7 @@ const About: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                 <Milestone size={20} className="text-cyan-700" />
-                Adım Adım 1B Hidrolik Analiz Nasıl Yapılır?
+                Adım Adım Hidrodinamik Taşkın Analizi Nasıl Yapılır?
               </h3>
               <span className="text-xs text-slate-500 font-semibold">6 Adımlı İş Akışı</span>
             </div>
@@ -311,7 +311,7 @@ const About: React.FC = () => {
                 </div>
                 <div className="text-xs text-slate-700 pl-9.5 space-y-2 leading-relaxed">
                   <p>
-                    "1B Hidrolik Analizi Başlat" butonuna tıkladığınızda tüm enkesitler taranır ve saniyeler içinde sonuç ekranına geçilir:
+                    "Analizi Başlat (Hidrodinamik Taşkın Analizi)" butonuna tıkladığınızda tüm enkesitler taranır ve saniyeler içinde sonuç ekranına geçilir:
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
                     <div className="bg-white p-2.5 rounded-lg border border-slate-200">
@@ -329,7 +329,7 @@ const About: React.FC = () => {
                     </div>
 
                     <div className="bg-white p-2.5 rounded-lg border border-slate-200">
-                      <span className="font-bold text-slate-900 block text-[11px] mb-1">🗺️ 2B Taşkın Haritası</span>
+                      <span className="font-bold text-slate-900 block text-[11px] mb-1">🗺️ Taşkın Yayılım Haritası</span>
                       <p className="text-[10px] text-slate-600">
                         Hesaplanan taşkın genişlikleri otomatik poligonlaştırılarak uydu haritası üzerinde görselleştirilir ve KML olarak dışa aktarılabilir.
                       </p>
@@ -344,7 +344,7 @@ const About: React.FC = () => {
           <div className="bg-white border border-slate-300 rounded-2xl p-6 sm:p-8 space-y-4 shadow-sm">
             <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
               <Download size={20} className="text-cyan-700" />
-              1B Analiz Çıktıları ve Dışa Aktarım Formatları
+              Hidrodinamik Analiz Çıktıları ve Dışa Aktarım Formatları
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
               <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-xl space-y-1">
@@ -387,8 +387,8 @@ const About: React.FC = () => {
         </div>
       )}
 
-      {/* ==================== 2D BATHTUB SECTION ==================== */}
-      {activeSection === '2d-bathtub' && (
+      {/* ==================== STATIC BATHTUB SECTION ==================== */}
+      {activeSection === 'static-bathtub' && (
         <div className="space-y-6">
           <div className="bg-white border border-slate-300 rounded-2xl p-6 sm:p-8 space-y-4 shadow-sm">
             <div className="flex items-center gap-3">
@@ -397,16 +397,16 @@ const About: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-lg font-bold text-slate-900">
-                  2B Statik Çanak Simülasyon Modeli (Bathtub Model)
+                  Statik Taşkın Analizi (Çanak / Bathtub Modeli)
                 </h3>
                 <p className="text-xs text-cyan-800 font-semibold">
-                  Hydrological Connectivity & Breadth-First Search (BFS)
+                  Topografik Hidrolojik Bağlantı &amp; Breadth-First Search (BFS)
                 </p>
               </div>
             </div>
 
             <p className="text-sm text-slate-700 leading-relaxed">
-              Bathtub (Çanak) modeli, topografyadaki hidrolojik bağlantıyı esas alan yüksek performanslı bir "yayılma" algoritmasıdır. Kaynak noktasından itibaren suyun ulaşabileceği tüm bağlantılı çukur alanlar, belirlenen su seviyesine kadar doldurulur. Bu yaklaşım, karmaşık 2B Saint-Venant diferansiyel çözücülerine kıyasla saniyeler içinde kararlı sonuç verir ve bölgesel risk ön değerlendirmesi için idealdir.
+              Statik Taşkın Analizi (Çanak / Bathtub modeli), topografyadaki hidrolojik bağlantıyı esas alan yüksek performanslı bir "yayılma" algoritmasıdır. Kaynak noktasından itibaren suyun ulaşabileceği tüm bağlantılı çukur alanlar, hız veya momentum hesabı yapılmaksızın belirlenen su seviyesine kadar doldurulur. Bu yaklaşım, tam diferansiyel çözücülere kıyasla saniyeler içinde kararlı sonuç verir ve bölgesel risk ön değerlendirmesi için idealdir.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
@@ -567,11 +567,11 @@ const About: React.FC = () => {
               <div className="border border-slate-200 rounded-xl p-4 bg-slate-50 space-y-1.5">
                 <h4 className="font-bold text-slate-900 flex items-center gap-2">
                   <AlertTriangle size={16} className="text-amber-600 shrink-0" />
-                  1B Analiz ile 2B Bathtub modeli arasındaki fark nedir?
+                  Hidrodinamik Taşkın Analizi ile Statik Taşkın Analizi arasındaki fark nedir?
                 </h4>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  <strong>1B Analiz;</strong> gerçek debi ($m^3/s$), yatak sürtünmesi, eğim, köprü daralması ve enerji dengesini çözerek akış hızlarını ve su yüzü profilini dinamik olarak hesaplar. <br />
-                  <strong>2B Bathtub;</strong> belirli bir su yükselmesi senaryosunda topografyadaki çanak alanların hidrolojik bağlantılı olarak dolmasını görselleştiren statik bir yayılma analizidir.
+                  <strong>Hidrodinamik Taşkın Analizi;</strong> gerçek debi ($m^3/s$), yatak sürtünmesi, eğim, köprü/menfez daralması ve enerji dengesini (1B kesit bazlı) çözerek akış hızlarını ve su yüzü profilini hesaplar. <br />
+                  <strong>Statik Taşkın Analizi (Çanak / Bathtub);</strong> belirli bir su yükselmesi veya hedef kot senaryosunda topografyadaki çanak alanların hidrolojik bağlantılı olarak dolmasını hız/momentum olmaksızın görselleştiren statik yayılma analizidir.
                 </p>
               </div>
             </div>
@@ -710,7 +710,7 @@ const About: React.FC = () => {
                   <span className="font-semibold text-slate-900 font-mono text-xs">jspdf &amp; jspdf-autotable</span>
                   <span className="text-[11px] text-slate-500 font-mono">v4.2.0 / v5.0.7 · MIT</span>
                 </div>
-                <p className="text-xs text-slate-600">1B ve 2B hidrolik analiz sonuçlarını tablo ve özetlerle birlikte PDF mühendislik raporu olarak üretme.</p>
+                <p className="text-xs text-slate-600">Statik ve Hidrodinamik taşkın analizi sonuçlarını tablo ve özetlerle birlikte PDF mühendislik raporu olarak üretme.</p>
               </li>
               <li className="space-y-0.5">
                 <div className="flex flex-wrap items-center justify-between gap-1">

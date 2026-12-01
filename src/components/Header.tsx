@@ -2,8 +2,8 @@ import React from 'react';
 import { ChevronLeft } from 'lucide-react';
 
 interface HeaderProps {
-  activeTab: 'dashboard' | 'analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'one-d-analysis';
-  setActiveTab: (tab: 'dashboard' | 'analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'one-d-analysis') => void;
+  activeTab: 'dashboard' | 'static-analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'hydrodynamic-analysis';
+  setActiveTab: (tab: 'dashboard' | 'static-analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'hydrodynamic-analysis') => void;
   currentStep: number;
   setCurrentStep: React.Dispatch<React.SetStateAction<number>>;
   isSimulating: boolean;
@@ -21,7 +21,7 @@ const Header: React.FC<HeaderProps> = ({
   simMethod,
 }) => {
   const handleBack = () => {
-    if (activeTab === 'analysis' && currentStep === 5) {
+    if (activeTab === 'static-analysis' && currentStep === 5) {
       setCurrentStep(1);
     } else if (activeTab === 'dem-generator') {
       setActiveTab('dxf-analysis');
@@ -41,13 +41,13 @@ const Header: React.FC<HeaderProps> = ({
         return 'CAD Dosya Analizleri';
       case 'dem-generator':
         return 'Sayısal Yükseklik Modeli (DEM) Üretici';
-      case 'one-d-analysis':
-        return '1B Dinamik Akış Analizi';
-      case 'analysis':
+      case 'hydrodynamic-analysis':
+        return 'Hidrodinamik Taşkın Analizi';
+      case 'static-analysis':
         if (currentStep === 5) {
-          return 'Statik Simülasyon Sonucu';
+          return 'Statik Taşkın Analizi Sonucu';
         }
-        return simMethod === 'bathtub' ? 'Statik Taşkın Simülasyonu' : 'Hidrolik Taşkın Simülasyonu';
+        return simMethod === 'bathtub' ? 'Statik Taşkın Analizi' : 'Hidrodinamik Taşkın Analizi';
       default:
         return '';
     }

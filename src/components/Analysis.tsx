@@ -27,7 +27,8 @@ import {
   Crosshair,
   Trash2,
   Waves,
-  PenTool
+  PenTool,
+  FileArchive
 } from 'lucide-react';
 import { MapContainer, TileLayer, ImageOverlay, Polyline, CircleMarker, Polygon, Tooltip, Popup } from 'react-leaflet';
 import proj4 from 'proj4';
@@ -109,6 +110,7 @@ interface AnalysisProps {
   isDemLoading?: boolean;
   demUploadProgress?: number;
   demLoadingStatus?: string;
+  onOpenZipExport?: () => void;
 }
 
 const BASEMAP_OPTIONS = [
@@ -128,7 +130,8 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
     elevationImage, reliefImage, riverKml, setRiverKml, sourceKmlName, setSourceKmlName,
     sourceWgs, setSourceWgs, sourceElevation: propElevation, areaKml, setAreaKml, setAreaMask, stats, wgs84Bounds, demBoundaryWgs, startSimulation, handleKmlUpload, handleSourceKmlUpload,
     handleAreaKmlUpload, handleMapClick, exportToKml, handleDemUpload, loadDemFile, demFileName, CRS_LIST,
-    setShowStats, isDemLoading = false, demUploadProgress = 0, demLoadingStatus = ''
+    setShowStats, isDemLoading = false, demUploadProgress = 0, demLoadingStatus = '',
+    onOpenZipExport
   } = props;
 
   const [localWaterLevelMode, setLocalWaterLevelMode] = useState<'increase' | 'targetElev'>('increase');
@@ -285,16 +288,29 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
                 <p className="text-[10px] text-slate-600 hidden sm:block">Hidrolojik yükseklik modeli ve vektör sınırları üzerinde elde edilen veriler</p>
               </div>
             </div>
-            <button 
-              onClick={() => {
-                setCurrentStep(1);
-                setMobileTab('controls');
-              }} 
-              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs border border-slate-300 transition-all flex items-center gap-1.5 shadow-sm shrink-0 cursor-pointer"
-            >
-              <ArrowLeft size={14} />
-              <span>Düzenle</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {onOpenZipExport && (
+                <button
+                  type="button"
+                  onClick={onOpenZipExport}
+                  className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FileArchive size={14} />
+                  <span>ZIP Paketi İndir</span>
+                </button>
+              )}
+
+              <button 
+                onClick={() => {
+                  setCurrentStep(1);
+                  setMobileTab('controls');
+                }} 
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs border border-slate-300 transition-all flex items-center gap-1.5 shadow-sm shrink-0 cursor-pointer"
+              >
+                <ArrowLeft size={14} />
+                <span>Düzenle</span>
+              </button>
+            </div>
           </div>
 
           {/* Mobile Tab Navigation for Results (< lg screen width) */}
@@ -348,7 +364,7 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
               {mapDimension === '3d' && dem ? (
                 <div className="flex-1 w-full h-full min-h-0 rounded-xl overflow-hidden relative">
                   <Terrain3DView
-                    title="Statik Taşkın Simülasyonu · 3B DEM"
+                    title="Statik Taşkın Analizi · 3B DEM"
                     mode="static"
                     crsDef={selectedCRS?.def || '+proj=longlat +datum=WGS84 +no_defs'}
                     staticDem={dem}
@@ -658,6 +674,17 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
                 )}
 
                 <div className="pt-1 space-y-2">
+                  {onOpenZipExport && (
+                    <button
+                      type="button"
+                      onClick={onOpenZipExport}
+                      className="w-full py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                    >
+                      <FileArchive size={16} />
+                      Proje Çıktı Paketi (ZIP Şablonu)
+                    </button>
+                  )}
+
                   <button 
                     onClick={exportToKml}
                     className="w-full py-2.5 px-3 bg-blue-700 hover:bg-blue-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
@@ -1420,7 +1447,7 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
                 <div className="flex-1 w-full min-h-0 rounded-xl overflow-hidden border border-slate-300 relative shadow-inner">
                   {mapDimension === '3d' && dem ? (
                     <Terrain3DView
-                      title="Statik Taşkın Simülasyonu · 3B DEM Önizleme"
+                      title="Statik Taşkın Analizi · 3B DEM Önizleme"
                       mode="static"
                       crsDef={selectedCRS?.def || '+proj=longlat +datum=WGS84 +no_defs'}
                       staticDem={dem}
@@ -1675,7 +1702,7 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
       <DemSourceModal
         isOpen={isDemSourceModalOpen}
         onClose={() => setIsDemSourceModalOpen(false)}
-        moduleTitle="Statik Taşkın Simülasyonu"
+        moduleTitle="Statik Taşkın Analizi"
         currentCrs={selectedCRS}
         vectors={{
           areaRings: areaKml?.coords ? [areaKml.coords] : undefined,

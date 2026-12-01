@@ -21,6 +21,8 @@ import Footer from './components/Footer';
 import Header from './components/Header';
 import Settings from './components/Settings';
 import ITwinWorkspace from './components/ITwinWorkspace';
+import ExportTemplateModal from './components/ExportTemplateModal';
+import { ExportProjectSnapshot } from './utils/projectExportTypes';
 import { extractDemBoundaryPolygons } from './utils/demBoundary';
 import { reprojectCanvasToWgs84 } from './utils/geoReproject';
 import { MIN_FLOOD_DEPTH, enforceSourceConnectedFloodMask } from './utils/floodMask';
@@ -133,7 +135,7 @@ const MANNING_PRESETS = [
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'one-d-analysis'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'static-analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'hydrodynamic-analysis'>('dashboard');
   const [dxfSubTab, setDxfSubTab] = useState<'viewer' | 'converter'>('viewer');
   const [cadSheets, setCadSheets] = useState<CADSheetEntry[]>([]);
   const [dxfData, setDxfData] = useState<any>(null);
@@ -183,6 +185,9 @@ export default function App() {
   const [areaKml, setAreaKml] = useState<{ name: string; coords: [number, number][] } | null>(null);
   const [areaMask, setAreaMask] = useState<Uint8Array | null>(null);
   const [simSourceCell, setSimSourceCell] = useState<{ x: number; y: number } | null>(null);
+  const [demSourceFile, setDemSourceFile] = useState<File | null>(null);
+  const [isStaticZipModalOpen, setIsStaticZipModalOpen] = useState(false);
+  const [staticZipSnapshot, setStaticZipSnapshot] = useState<ExportProjectSnapshot | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
 
@@ -964,6 +969,7 @@ export default function App() {
 
   const loadDemFile = async (file: File) => {
     setDemFileName(file.name);
+    setDemSourceFile(file);
     setIsDemLoading(true);
     setDemUploadProgress(5);
     setDemLoadingStatus('Dosya okunuyor...');
@@ -1420,8 +1426,8 @@ export default function App() {
     }
   };
 
-  const exportToKml = () => {
-    if (!dem || !waterDepth || !connectedFloodMask) return;
+  const buildStaticKmlString = (): string | null => {
+    if (!dem || !waterDepth || !connectedFloodMask) return null;
     
     let kml = `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
@@ -1697,6 +1703,128 @@ ${floodPolygons.join('\n')}
 
     kml += `  </Document>
 </kml>`;
+    return kml;
+  };
+
+  const buildStaticGeoJsonObject = () => {
+    if (!dem || !waterDepth || !connectedFloodMask) return null;
+    const transform = (x: number, y: number) => {
+      if (selectedCRS.code === 'EPSG:4326') return [x, y];
+      try {
+        return proj4(selectedCRS.def, 'EPSG:4326', [x, y]);
+      } catch {
+        return [x, y];
+      }
+    };
+
+    const features: any[] = [];
+    if (areaKml && areaKml.coords.length >= 3) {
+      features.push({
+        type: 'Feature',
+        properties: { layerType: 'study_area', name: areaKml.name },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [
+              ...areaKml.coords.map(([lat, lon]) => [lon, lat]),
+              [areaKml.coords[0][1], areaKml.coords[0][0]],
+            ],
+          ],
+        },
+      });
+    }
+    if (riverKml && riverKml.coords.length >= 2) {
+      features.push({
+        type: 'Feature',
+        properties: { layerType: 'river_centerline', name: riverKml.name },
+        geometry: {
+          type: 'LineString',
+          coordinates: riverKml.coords.map(([lat, lon]) => [lon, lat]),
+        },
+      });
+    }
+    if (sourceWgs) {
+      features.push({
+        type: 'Feature',
+        properties: {
+          layerType: 'source_point',
+          name: sourceKmlName || 'Kaynak Noktası',
+          elevationM: sourceElevation ?? null,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [sourceWgs[1], sourceWgs[0]],
+        },
+      });
+    }
+
+    // Add merged flood bounding cells as GeoJSON polygons (sample stride for compact GIS output)
+    const visited = new Uint8Array(dem.width * dem.height);
+    const floodCoords: number[][][][] = [];
+    for (let y = 0; y < dem.height; y++) {
+      for (let x = 0; x < dem.width; x++) {
+        const idx = y * dem.width + x;
+        if (visited[idx] || connectedFloodMask[idx] !== 1) {
+          visited[idx] = 1;
+          continue;
+        }
+        let w = 0;
+        while (x + w + 1 < dem.width) {
+          const nIdx = y * dem.width + (x + w + 1);
+          if (visited[nIdx] || connectedFloodMask[nIdx] !== 1) break;
+          w++;
+        }
+        let h = 0;
+        let canExpand = true;
+        while (y + h + 1 < dem.height && canExpand) {
+          for (let wx = 0; wx <= w; wx++) {
+            const dIdx = (y + h + 1) * dem.width + (x + wx);
+            if (visited[dIdx] || connectedFloodMask[dIdx] !== 1) {
+              canExpand = false;
+              break;
+            }
+          }
+          if (canExpand) h++;
+        }
+        for (let hy = 0; hy <= h; hy++) {
+          for (let wx = 0; wx <= w; wx++) {
+            visited[(y + hy) * dem.width + (x + wx)] = 1;
+          }
+        }
+        const xmin = dem.xll + x * dem.cellSize;
+        const xmax = dem.xll + (x + w + 1) * dem.cellSize;
+        const ymax = dem.yll + (dem.height - y) * dem.cellSize;
+        const ymin = ymax - (h + 1) * dem.cellSize;
+        const p1 = transform(xmin, ymax);
+        const p2 = transform(xmax, ymax);
+        const p3 = transform(xmax, ymin);
+        const p4 = transform(xmin, ymin);
+        floodCoords.push([[p1, p2, p3, p4, p1]]);
+      }
+    }
+
+    if (floodCoords.length > 0) {
+      features.push({
+        type: 'Feature',
+        properties: {
+          layerType: 'flood_extent',
+          name: 'Statik Taşkın Yayılım Alanı',
+          totalAreaM2: stats ? Math.round(stats.totalArea) : null,
+          maxDepthM: stats ? Number(stats.maxDepth.toFixed(2)) : null,
+        },
+        geometry: {
+          type: 'MultiPolygon',
+          coordinates: floodCoords,
+        },
+      });
+    }
+
+    return { type: 'FeatureCollection', features };
+  };
+
+  const exportToKml = () => {
+    const kml = buildStaticKmlString();
+    if (!kml) return;
 
     const blob = new Blob([kml], { type: 'application/vnd.google-earth.kml+xml' });
     const url = URL.createObjectURL(blob);
@@ -1710,6 +1838,114 @@ ${floodPolygons.join('\n')}
     a.href = url;
     a.download = `HydroFlood_${dateStr}.kml`;
     a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleOpenStaticZipModal = () => {
+    const effectiveWse =
+      waterLevelMode === 'targetElev' && targetWaterElevation !== null
+        ? targetWaterElevation
+        : sourceElevation !== null
+          ? sourceElevation + bathtubLevel
+          : null;
+
+    const studyPolys: [number, number][][] = areaKml?.coords?.length
+      ? [areaKml.coords]
+      : demBoundaryWgs && demBoundaryWgs.length > 0
+        ? demBoundaryWgs.map((loop) => loop.map(([lon, lat]) => [lat, lon] as [number, number]))
+        : [];
+
+    const baseProjectName =
+      areaKml?.name ||
+      riverKml?.name ||
+      demFileName?.replace(/\.(tiff?|asc)$/i, '') ||
+      'Statik_Taskin_Analizi';
+
+    const snapshot: ExportProjectSnapshot = {
+      moduleType: 'static',
+      moduleTitle: simMethod === 'bathtub' ? 'Statik Taşkın Analizi' : 'Hidrodinamik Taşkın Analizi',
+      defaultProjectName: baseProjectName,
+      crsCode: selectedCRS.code,
+      crsName: selectedCRS.name,
+      exportedAtIso: new Date().toISOString(),
+      centerlineCoords: riverKml?.coords || [],
+      centerlineName: riverKml?.name || 'Dere Ekseni',
+      studyAreaPolygons: studyPolys,
+      studyAreaName: areaKml?.name || (demBoundaryWgs?.length ? 'DEM Dış Sınırı' : undefined),
+      sourcePoint: sourceWgs
+        ? {
+            label: sourceKmlName || 'Simülasyon Kaynak Noktası',
+            lat: sourceWgs[0],
+            lon: sourceWgs[1],
+            elevationM: sourceElevation,
+            waterSurfaceElevationM: effectiveWse,
+            flowRateM3s: params.flowRate,
+            sourceMethod: simMethod === 'bathtub' ? 'Statik Taşkın Analizi (Çanak)' : 'Hidrodinamik Akış',
+          }
+        : null,
+      dem: dem
+        ? {
+            file: demSourceFile,
+            fileName: demFileName || 'dem_statik.tif',
+            gridInput: {
+              cols: dem.width,
+              rows: dem.height,
+              cellSize: dem.cellSize,
+              minX: dem.xll,
+              minY: dem.yll,
+              grid: dem.data,
+            },
+            minZ: dem.min,
+            maxZ: dem.max,
+            previewImageUrl: floodImage || elevationImage || reliefImage,
+          }
+        : null,
+      roughness: {
+        mode: 'static-uniform',
+        globalManning: params.manning,
+        sectionRows: [],
+      },
+      downstreamSlope: validationReport
+        ? {
+            slope: validationReport.avgSlope / 100,
+            percent: validationReport.avgSlope,
+            method: 'Statik DEM Yüzey Ortalama Eğimi',
+            deltaZ: Number((validationReport.maxHeight - validationReport.minHeight).toFixed(2)),
+          }
+        : null,
+      hydrograph: {
+        flowMode: 'static-constant',
+        peakFlowM3s: params.flowRate,
+        durationHours: Number((params.duration / 3600).toFixed(2)),
+        inputSeries: [
+          { timeHours: 0, flowM3s: params.flowRate },
+          { timeHours: Number((params.duration / 3600).toFixed(2)), flowM3s: params.flowRate },
+        ],
+      },
+      staticFlood: stats
+        ? {
+            method: simMethod,
+            waterLevelMode,
+            bathtubLevelM: bathtubLevel,
+            targetWaterElevationM: effectiveWse,
+            outflowType,
+            totalAreaM2: stats.totalArea,
+            maxDepthM: stats.maxDepth,
+            avgDepthM: stats.avgDepth,
+            totalVolumeM3: stats.totalVolume,
+            floodedCells: stats.floodedCells,
+            areaTotalM2: stats.areaTotalM2,
+            areaFloodedM2: stats.areaFloodedM2,
+            areaRiskPercent: stats.areaRiskPercent,
+            areaMaxDepthM: stats.areaMaxDepth,
+            floodResultKml: buildStaticKmlString(),
+            floodGeoJson: buildStaticGeoJsonObject(),
+          }
+        : null,
+    };
+
+    setStaticZipSnapshot(snapshot);
+    setIsStaticZipModalOpen(true);
   };
 
   const calculateStats = () => {
@@ -1879,26 +2115,26 @@ ${floodPolygons.join('\n')}
       )}
 
       <main className={`flex-1 w-full max-w-[1920px] mx-auto px-2 sm:px-4 lg:px-6 flex flex-col min-h-0 ${
-        (activeTab === 'dxf-analysis' || activeTab === 'dem-generator' || activeTab === 'analysis') ? 'py-1 sm:py-2 overflow-hidden' : 'py-6 overflow-y-auto'
+        (activeTab === 'dxf-analysis' || activeTab === 'dem-generator' || activeTab === 'static-analysis') ? 'py-1 sm:py-2 overflow-hidden' : 'py-6 overflow-y-auto'
       }`}>
         <AnimatePresence mode="wait">
           {activeTab === 'dashboard' && (
             <Dashboard 
               onSelectMethod={(method) => {
                 setSimMethod(method);
-                setActiveTab('analysis');
+                setActiveTab('static-analysis');
                 setCurrentStep(1);
               }}
               onOpenAbout={() => setActiveTab('about')}
               onOpenSettings={() => setActiveTab('settings')}
               onOpenDXFAnalysis={() => setActiveTab('dxf-analysis')}
               onOpenDEMGenerator={() => setActiveTab('dem-generator')}
-              onOpenOneDAnalysis={() => setActiveTab('one-d-analysis')}
+              onOpenHydrodynamicAnalysis={() => setActiveTab('hydrodynamic-analysis')}
               isSimulating={isSimulating}
               progress={progress}
             />
           )}
-          {activeTab === 'analysis' && (
+          {activeTab === 'static-analysis' && (
             <Analysis 
               key="analysis"
               {...{
@@ -1915,6 +2151,7 @@ ${floodPolygons.join('\n')}
                 exportToKml, handleDemUpload, loadDemFile, demFileName, CRS_LIST, MANNING_PRESETS, workerRef,
                 isDemLoading, demUploadProgress, demLoadingStatus
               }}
+              onOpenZipExport={handleOpenStaticZipModal}
             />
           )}
           {activeTab === 'settings' && (
@@ -1989,18 +2226,24 @@ ${floodPolygons.join('\n')}
                   }
                 } as any);
                 setSimMethod('bathtub');
-                setActiveTab('analysis');
+                setActiveTab('static-analysis');
                 setCurrentStep(1);
               }}
             />
           )}
-          {activeTab === 'one-d-analysis' && (
+          {activeTab === 'hydrodynamic-analysis' && (
             <OneDAnalysis onBackToDashboard={() => setActiveTab('dashboard')} />
           )}
         </AnimatePresence>
       </main>
 
       <Footer />
+
+      <ExportTemplateModal
+        isOpen={isStaticZipModalOpen}
+        onClose={() => setIsStaticZipModalOpen(false)}
+        snapshot={staticZipSnapshot}
+      />
     </div>
   );
 }

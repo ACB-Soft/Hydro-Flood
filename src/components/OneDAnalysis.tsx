@@ -51,7 +51,8 @@ import {
   Crosshair,
   Mountain,
   Waves,
-  PenTool
+  PenTool,
+  FileArchive
 } from 'lucide-react';
 import { MapContainer, TileLayer, ImageOverlay, Polyline, Polygon, CircleMarker, Popup, Tooltip, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -111,6 +112,8 @@ import { VectorDrawLayer, VectorDrawMode, VectorDrawToolbar } from './VectorDraw
 import { buildPolylineKmlFile, computePolygonAreaM2, computePolylineLengthM, formatDistanceMeters } from '../utils/kmlDrawing';
 import Terrain3DView from './Terrain3DView';
 import DemSourceModal from './DemSourceModal';
+import ExportTemplateModal from './ExportTemplateModal';
+import { ExportProjectSnapshot } from '../utils/projectExportTypes';
 
 interface OneDAnalysisProps {
   onBackToDashboard: () => void;
@@ -397,6 +400,8 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
   const [editingStructure, setEditingStructure] = useState<HydraulicStructure | null>(null);
   const [isSelectingLocationOnMap, setIsSelectingLocationOnMap] = useState<boolean>(false);
   const [expandedStructureId, setExpandedStructureId] = useState<string | null>(null);
+  const [isZipModalOpen, setIsZipModalOpen] = useState<boolean>(false);
+  const [zipSnapshot, setZipSnapshot] = useState<ExportProjectSnapshot | null>(null);
 
   const currentBasemap = BASEMAP_OPTIONS.find(b => b.id === activeBasemap) || BASEMAP_OPTIONS[0];
 
@@ -1775,7 +1780,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
 <kml xmlns="http://www.opengis.net/kml/2.2">
   <Document>
     <name>Örnek Sanat Yapıları (Köprü ve Menfezler)</name>
-    <description>1B Dinamik Akış Analizi için Nokta (Point) Sanat Yapısı KML Dosyası</description>
+    <description>Hidrodinamik Taşkın Analizi için Nokta (Point) Sanat Yapısı KML Dosyası</description>
     <Placemark>
       <name>K-1 Karayolu Köprüsü</name>
       <description>Genişlik: 16m, Tabliye Kotu: +4m, Ayak Sayısı: 1</description>
@@ -2265,18 +2270,15 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.setAttribute("href", url);
-    link.setAttribute("download", `1B_Hidrodinamik_Akis_Sonuclari_Q${peakFlow}.csv`);
+    link.setAttribute("download", `Hidrodinamik_Taskin_Analizi_Sonuclari_Q${peakFlow}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  // Export Results to GeoJSON (CBS ve GIS yazılımları için)
-  const exportToGeoJSON = () => {
-    if (!floodMapData || floodMapData.reachPolygons.length === 0) {
-      alert("Dışa aktarılacak taşkın yayılım verisi bulunamadı.");
-      return;
-    }
+  // Build GeoJSON FeatureCollection for Hydrodynamic Flood Map
+  const buildOneDGeoJsonObject = () => {
+    if (!floodMapData || floodMapData.reachPolygons.length === 0) return null;
 
     const features: any[] = [];
 
@@ -2284,7 +2286,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
     features.push({
       type: "Feature",
       properties: {
-        name: `1B Taşkın Yayılım Sınırı (Q=${peakFlow} m³/s)`,
+        name: `Hidrodinamik Taşkın Yayılım Sınırı (Q=${peakFlow} m³/s)`,
         totalAreaM2: Math.round(floodMapData.totalFloodAreaM2),
         totalAreaHa: Number(floodMapData.totalFloodAreaHa.toFixed(2)),
         maxDepth: Number(maxDepthVal.toFixed(2)),
@@ -2437,16 +2439,25 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
       });
     }
 
-    const geojson = {
+    return {
       type: "FeatureCollection",
       features
     };
+  };
+
+  // Export Results to GeoJSON (CBS ve GIS yazılımları için)
+  const exportToGeoJSON = () => {
+    const geojson = buildOneDGeoJsonObject();
+    if (!geojson) {
+      alert("Dışa aktarılacak taşkın yayılım verisi bulunamadı.");
+      return;
+    }
 
     const blob = new Blob([JSON.stringify(geojson, null, 2)], { type: "application/geo+json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.setAttribute("href", url);
-    link.setAttribute("download", `1B_Taskin_Yayilim_Haritasi_Q${peakFlow}.geojson`);
+    link.setAttribute("download", `Hidrodinamik_Taskin_Yayilim_Haritasi_Q${peakFlow}.geojson`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -2486,29 +2497,22 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
         </MultiGeometry>`;
   };
 
-  // Export standalone depth-independent RAS Mapper Flood Polygon as KML
-  const exportRASMapperKML = () => {
+  const buildOneDRasMapperKmlString = (): string | null => {
     const rawParts = demFloodOverlay?.floodPolygonParts;
-    if (!demFloodOverlay || !rawParts || rawParts.length === 0) {
-      alert("Dışa aktarılacak RAS Mapper DEM su yayılım poligonu bulunamadı.");
-      return;
-    }
+    if (!demFloodOverlay || !rawParts || rawParts.length === 0) return null;
 
     const activeParts = (clipFloodToStudyArea && studyAreaKml && studyAreaKml.polygons.length > 0)
       ? clipDEMFloodPolygonsToStudyArea(rawParts, studyAreaKml.polygons)
       : rawParts;
 
-    if (activeParts.length === 0) {
-      alert("Seçilen inceleme alanı içinde RAS Mapper taşkın poligonu kesişimi bulunamadı.");
-      return;
-    }
+    if (activeParts.length === 0) return null;
 
     const areaM2 = (clipFloodToStudyArea && demFloodOverlay.studyAreaPixelFloodM2 !== undefined)
       ? demFloodOverlay.studyAreaPixelFloodM2
       : demFloodOverlay.pixelFloodAreaM2;
     const areaHa = areaM2 / 10000;
 
-    const kmlContent = `<?xml version="1.0" encoding="UTF-8"?>
+    return `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
   <Document>
     <name>RAS Mapper Taşkın Sınırı (Tek Poligon - Q=${peakFlow} m³/s)</name>
@@ -2523,6 +2527,15 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
     </Placemark>
   </Document>
 </kml>`;
+  };
+
+  // Export standalone depth-independent RAS Mapper Flood Polygon as KML
+  const exportRASMapperKML = () => {
+    const kmlContent = buildOneDRasMapperKmlString();
+    if (!kmlContent) {
+      alert("Dışa aktarılacak RAS Mapper DEM su yayılım poligonu bulunamadı.");
+      return;
+    }
 
     const blob = new Blob([kmlContent], { type: 'application/vnd.google-earth.kml+xml' });
     const url = URL.createObjectURL(blob);
@@ -2535,13 +2548,13 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
     URL.revokeObjectURL(url);
   };
 
-  // Export Results to KML (Google Earth 3B Poligonları ve Enkesitler)
-  const exportToKML = () => {
-    if (sections.length === 0) return;
+  // Build complete 1D Flood KML document string
+  const buildOneDKmlString = (): string | null => {
+    if (sections.length === 0) return null;
     let kmlContent = `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
   <Document>
-    <name>1B Hidrodinamik Taşkın Yayılım Haritası (Q=${peakFlow} m³/s)</name>
+    <name>Hidrodinamik Taşkın Yayılım Haritası (Q=${peakFlow} m³/s)</name>
     <Style id="riverLine">
       <LineStyle><color>ffffaa00</color><width>4</width></LineStyle>
     </Style>
@@ -2623,7 +2636,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
     if (floodMapData && floodMapData.reachPolygons.length > 0) {
       kmlContent += `
     <Folder>
-      <name>1B Taşkın Yayılım Alanı (Derinlik Bazlı Su Örtüsü)</name>`;
+      <name>Hidrodinamik Taşkın Yayılım Alanı (Derinlik Bazlı Su Örtüsü)</name>`;
       
       const exportReaches = (clipFloodToStudyArea && studyAreaOverlap)
         ? studyAreaOverlap.clippedReaches.map(cr => ({ ...cr.source, coords: cr.coords, areaM2: cr.areaM2 }))
@@ -2740,14 +2753,143 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
   </Document>
 </kml>`;
 
+    return kmlContent;
+  };
+
+  // Export Results to KML (Google Earth 3B Poligonları ve Enkesitler)
+  const exportToKML = () => {
+    const kmlContent = buildOneDKmlString();
+    if (!kmlContent) return;
+
     const blob = new Blob([kmlContent], { type: 'application/vnd.google-earth.kml+xml' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.setAttribute("href", url);
-    link.setAttribute("download", `1B_Taskin_Yayilim_Haritasi_Q${peakFlow}.kml`);
+    link.setAttribute("download", `Hidrodinamik_Taskin_Yayilim_Haritasi_Q${peakFlow}.kml`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleOpenOneDZipModal = () => {
+    const firstCoord = centerlineCoords[0] || sections[0]?.centerCoord;
+    const effectiveSource = hydrographSourcePoint
+      ? {
+          label: hydrographSourcePoint.label || 'Hidrograf / Kaynak Noktası',
+          lat: hydrographSourcePoint.lat,
+          lon: hydrographSourcePoint.lon,
+          elevationM: sections[0] ? getChannelBedElevation(sections[0]) : null,
+          waterSurfaceElevationM: simResults[0]?.waterElevation ?? null,
+          flowRateM3s: peakFlow,
+          stationM: sections[0]?.station ?? 0,
+          sourceMethod: 'Hidrodinamik Akım / Hidrograf Kaynağı',
+        }
+      : firstCoord
+        ? {
+            label: 'Menba Başlangıç Noktası',
+            lat: firstCoord[0],
+            lon: firstCoord[1],
+            elevationM: sections[0] ? getChannelBedElevation(sections[0]) : null,
+            waterSurfaceElevationM: simResults[0]?.waterElevation ?? null,
+            flowRateM3s: peakFlow,
+            stationM: sections[0]?.station ?? 0,
+            sourceMethod: 'Dere Ekseni Menba Noktası',
+          }
+        : null;
+
+    const rawBaseName =
+      centerlineFile?.name?.replace(/\.(kml|kmz)$/i, '') ||
+      studyAreaKml?.name ||
+      demFile?.name?.replace(/\.(tiff?|asc)$/i, '') ||
+      `Hidrodinamik_Taskin_Analizi_Q${peakFlow}`;
+
+    const snapshot: ExportProjectSnapshot = {
+      moduleType: 'hydrodynamic',
+      moduleTitle: 'Hidrodinamik Taşkın Analizi',
+      defaultProjectName: rawBaseName,
+      crsCode: selectedCRS.code,
+      crsName: selectedCRS.name,
+      exportedAtIso: new Date().toISOString(),
+      centerlineCoords,
+      centerlineName: centerlineFile?.name || 'Dere Merkez Aksı',
+      thalwegCoords: useDetectedThalweg || detectedThalwegCoords.length > 0 ? detectedThalwegCoords : undefined,
+      leftBankCoords,
+      rightBankCoords,
+      studyAreaPolygons: studyAreaKml?.polygons || [],
+      studyAreaName: studyAreaKml?.name,
+      studyAreaHa: studyAreaKml?.areaHa,
+      sourcePoint: effectiveSource,
+      dem: demFile
+        ? {
+            file: demFile,
+            fileName: demFile.name,
+          }
+        : null,
+      roughness: {
+        mode: 'hydrodynamic-zoned',
+        manningLOB,
+        manningMain,
+        manningROB,
+        sectionRows: sections.map((sec, idx) => ({
+          station: sec.station,
+          nLOB: sec.nLOB ?? manningLOB,
+          nMain: sec.nMain ?? manningMain,
+          nROB: sec.nROB ?? manningROB,
+          isOverbank: simResults[idx]?.isOverbank,
+        })),
+      },
+      downstreamSlope: {
+        slope: downstreamSlope,
+        percent: slopeCalculationInfo?.percent ?? downstreamSlope * 100,
+        method: slopeCalculationInfo?.method || 'Manuel / Varsayılan Mansap Eğimi',
+        deltaZ: slopeCalculationInfo?.deltaZ ?? null,
+        reachLengthM:
+          slopeCalculationInfo?.reachLength ??
+          (sections.length >= 2 ? Math.abs(sections[sections.length - 1].station - sections[0].station) : null),
+        upstreamZ: slopeCalculationInfo?.upstreamZ ?? null,
+        downstreamZ: slopeCalculationInfo?.downstreamZ ?? null,
+      },
+      hydrograph: {
+        flowMode,
+        peakFlowM3s: peakFlow,
+        durationHours: simDuration,
+        sourceLabel: hydrographFileName || hydrographSourcePoint?.label || null,
+        inputSeries: hydrographData.map((p) => ({ timeHours: p.time, flowM3s: p.flow })),
+        upstreamSeries: dynamicResults?.upstreamHydrograph?.map((p) => ({
+          timeHours: p.time,
+          flowM3s: p.flow,
+        })),
+        downstreamSeries: dynamicResults?.downstreamHydrograph?.map((p) => ({
+          timeHours: p.time,
+          flowM3s: p.flow,
+        })),
+        peakTimeHours: dynamicResults?.peakTimeHours ?? null,
+      },
+      hydrodynamic: {
+        sections,
+        simResults,
+        dynamicResults,
+        structures,
+        structureResults,
+        floodResultKml: buildOneDKmlString(),
+        rasMapperKml: buildOneDRasMapperKmlString(),
+        floodGeoJson: buildOneDGeoJsonObject(),
+        totalFloodAreaM2: floodMapData?.totalFloodAreaM2,
+        totalFloodAreaHa: floodMapData?.totalFloodAreaHa,
+        totalReachLengthM: floodMapData?.totalLengthM,
+        rasMapperAreaM2: demFloodOverlay?.pixelFloodAreaM2,
+        maxPixelDepthM: demFloodOverlay?.maxPixelDepth,
+        studyAreaOverlapAreaM2: studyAreaOverlap?.insideFloodAreaM2,
+        studyAreaOverlapPercent:
+          studyAreaKml && studyAreaKml.areaM2 > 0 && studyAreaOverlap
+            ? (studyAreaOverlap.insideFloodAreaM2 / studyAreaKml.areaM2) * 100
+            : undefined,
+      },
+    };
+
+    setZipSnapshot(snapshot);
+    setIsZipModalOpen(true);
   };
 
   // Statistical calculations for results
@@ -2776,7 +2918,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                 <BarChart3 size={18} />
               </div>
               <div>
-                <h2 className="text-xs sm:text-sm font-bold text-slate-900">1B Hidrodinamik Simülasyon Sonuçları</h2>
+                <h2 className="text-xs sm:text-sm font-bold text-slate-900">Hidrodinamik Taşkın Analizi Sonuçları</h2>
                 <p className="text-[10px] text-slate-600 hidden sm:block">
                   Manning ve Saint-Venant akış modeli ile hesaplanan boyuna su yüzeyi profili ve enkesit hidroliği
                 </p>
@@ -2793,8 +2935,16 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
               </button>
 
               <button
+                onClick={handleOpenOneDZipModal}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <FileArchive size={13} />
+                <span>ZIP Paketi İndir</span>
+              </button>
+
+              <button
                 onClick={exportToKML}
-                className="px-3 py-1.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Download size={13} />
                 <span>KML İndir</span>
@@ -3712,7 +3862,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                   <div className="flex-1 w-full min-h-0 rounded-xl overflow-hidden border border-slate-300 relative shadow-inner mt-2 flex flex-col">
                     {mapDimension === '3d' && demFile ? (
                       <Terrain3DView
-                        title="1B Dinamik Akış Analizi · 3B DEM"
+                        title="Hidrodinamik Taşkın Analizi · 3B DEM"
                         mode="dynamic1d"
                         crsDef={selectedCRS.def}
                         demFile={demFile}
@@ -3954,7 +4104,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                                 setMapDimension('3d');
                               }}
                               className="px-2.5 py-1 rounded-lg text-[10px] font-bold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                              title="1B taşkın dalgasını, dere aksını ve enkesitleri aynı ekranda 3 boyutlu incele"
+                              title="Hidrodinamik taşkın dalgasını, dere aksını ve enkesitleri aynı ekranda 3 boyutlu incele"
                             >
                               <Box size={12} />
                               <span>3B Arazi</span>
@@ -4054,7 +4204,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                                 <Popup>
                                   <div className="text-xs space-y-1.5 min-w-[220px]">
                                     <div className="font-bold text-slate-900 border-b pb-1 flex items-center justify-between">
-                                      <span>🌊 1B Taşkın Yayılım Dilimi</span>
+                                      <span>🌊 Hidrodinamik Taşkın Yayılım Dilimi</span>
                                       <span className="text-[10px] bg-cyan-100 text-cyan-900 px-1.5 py-0.5 rounded font-bold">
                                         Km {(reach.stationFrom / 1000).toFixed(3)} - {(reach.stationTo / 1000).toFixed(3)}
                                       </span>
@@ -4402,7 +4552,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                     {/* Floating Inundation Depth Legend in Bottom-Left */}
                     <div className="absolute bottom-3 left-3 z-[1100] bg-white/95 backdrop-blur-md px-3 py-2 rounded-xl text-[11px] text-slate-800 border border-slate-300 shadow-xl space-y-1.5">
                       <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                        1B Taşkın Yayılım Lejandı
+                        Hidrodinamik Taşkın Yayılım Lejandı
                       </div>
                       <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
                         <div className="flex items-center gap-1.5">
@@ -4487,7 +4637,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
               <div className="bg-white rounded-2xl p-4 border border-slate-300 shadow-sm space-y-4">
                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
                   <Info size={15} className="text-cyan-700" />
-                  1B Hidrolik Analiz Özeti
+                  Hidrodinamik Taşkın Analiz Özeti
                 </h3>
 
                 {/* Primary Metrics Grid (Statik simülasyondaki gibi zenginleştirilmiş) */}
@@ -4694,6 +4844,14 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
 
                 {/* Action & Export Buttons */}
                 <div className="pt-1 space-y-2">
+                  <button
+                    onClick={handleOpenOneDZipModal}
+                    className="w-full py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                  >
+                    <FileArchive size={15} />
+                    Proje Çıktı Paketi (ZIP Şablonu)
+                  </button>
+
                   <button
                     onClick={exportToKML}
                     className="w-full py-2.5 px-3 bg-blue-700 hover:bg-blue-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
@@ -6455,7 +6613,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                   ) : (
                     <>
                       <Play size={15} className="fill-white" />
-                      <span>Analizi Başlat (1B Hidrodinamik Simülasyon)</span>
+                      <span>Analizi Başlat (Hidrodinamik Taşkın Analizi)</span>
                     </>
                   )}
                 </button>
@@ -6629,6 +6787,18 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                       </div>
                     )}
 
+                    {(demFile || centerlineCoords.length > 0 || studyAreaKml || sections.length > 0) && (
+                      <button
+                        type="button"
+                        onClick={handleOpenOneDZipModal}
+                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 shadow-sm transition-all cursor-pointer whitespace-nowrap shrink-0"
+                        title="Proje çıktılarını ZIP paketi olarak dışarı aktar"
+                      >
+                        <FileArchive size={13} className="text-cyan-700" />
+                        <span>ZIP Paketi</span>
+                      </button>
+                    )}
+
                     {(rightPanelTab !== 'map' || mapDimension === '2d') && (
                       <div className="relative">
                         <button
@@ -6673,7 +6843,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                   {rightPanelTab === 'map' ? (
                     mapDimension === '3d' && demFile ? (
                       <Terrain3DView
-                        title="1B Dinamik Akış Analizi · 3B DEM Önizleme"
+                        title="Hidrodinamik Taşkın Analizi · 3B DEM Önizleme"
                         mode="dynamic1d"
                         crsDef={selectedCRS.def}
                         demFile={demFile}
@@ -6705,7 +6875,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                           <FileCode size={28} className="text-cyan-700" />
                         </div>
                         <div className="space-y-1.5 max-w-md z-10">
-                          <h3 className="text-sm font-bold text-slate-900">1B Hidrodinamik Model Hazır</h3>
+                          <h3 className="text-sm font-bold text-slate-900">Hidrodinamik Taşkın Analizi Modeli Hazır</h3>
                           <p className="text-xs text-slate-600 leading-relaxed">
                             Sol panelin <strong className="text-slate-900 font-bold">1. KML Vektör Verileri</strong> bölümünden KML yükleyebilir veya harita üzerinden doğrudan poligon, çizgi ya da nokta çizebilirsiniz.
                           </p>
@@ -8557,7 +8727,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
       <DemSourceModal
         isOpen={isDemSourceModalOpen}
         onClose={() => setIsDemSourceModalOpen(false)}
-        moduleTitle="1B Dinamik Akış Analizi"
+        moduleTitle="Hidrodinamik Taşkın Analizi"
         currentCrs={selectedCRS}
         vectors={{
           areaRings: studyAreaKml?.polygons,
@@ -8571,6 +8741,13 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
           setDemFile(file);
           setIsFileOpened(true);
         }}
+      />
+
+      {/* Dinamik ZIP Dışarı Aktarma Şablonu Modalı */}
+      <ExportTemplateModal
+        isOpen={isZipModalOpen}
+        onClose={() => setIsZipModalOpen(false)}
+        snapshot={zipSnapshot}
       />
 
     </div>
