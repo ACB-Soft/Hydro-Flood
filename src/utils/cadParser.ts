@@ -21,6 +21,7 @@ import {
   convertFileToV7DgnWithGdal,
   inspectCADFileSignature,
 } from './dgnHelper';
+import { cadParseResultToGeoJsonFile, parseV8DgnFile } from './dgnV8Parser';
 
 export { CADDiagnosticError };
 export type { CADDiagnosticPayload, CADFileSignatureInfo, CADTextEncoding };
@@ -79,7 +80,16 @@ export async function convertCADSourceToV7Dgn(
 ): Promise<{ blob: Blob; fileName: string }> {
   const sig = await inspectCADFileSignature(file);
   if (sig.kind === 'DGN_V8') {
-    throw buildDgnV8DiagnosticError(file, sig);
+    const parsedV8 = await parseV8DgnFile(file);
+    if (parsedV8.stats.entityCount === 0) {
+      throw buildDgnV8DiagnosticError(file, sig, 'V7 aktarımı için vektör obje bulunamadı');
+    }
+    const geoJsonFile = cadParseResultToGeoJsonFile(parsedV8, file.name);
+    return convertFileToV7DgnWithGdal(geoJsonFile, getGdalInstance, {
+      ...sig,
+      kind: 'GEOJSON',
+      extension: 'geojson',
+    });
   }
   return convertFileToV7DgnWithGdal(file, getGdalInstance, sig);
 }
@@ -662,7 +672,17 @@ async function parseDGNFile(
 ): Promise<CADParseResult> {
   const sig = signature || (await inspectCADFileSignature(file));
   if (sig.kind === 'DGN_V8') {
-    throw buildDgnV8DiagnosticError(file, sig);
+    try {
+      const v8Result = await parseV8DgnFile(file, encoding);
+      if (v8Result.stats.entityCount > 0) {
+        return v8Result;
+      }
+      throw buildDgnV8DiagnosticError(file, sig, 'standart grafik elemanı bulunamadı');
+    } catch (err) {
+      if (err instanceof CADDiagnosticError) throw err;
+      const reason = err instanceof Error ? err.message : String(err || 'Bilinmeyen V8 okuma hatası');
+      throw buildDgnV8DiagnosticError(file, sig, reason);
+    }
   }
 
   return parseViaGdalVector(file, 'DGN', 'MicroStation V7 DGN', [], {
@@ -678,9 +698,18 @@ async function recoverWithGdalFallback(
   originalError: unknown,
   encoding: CADTextEncoding = 'auto'
 ): Promise<CADParseResult> {
-  // Check if file is actually MicroStation V8 DGN
+  // Check if file is actually MicroStation V8 DGN and route to native V8 parser
   if (sig.kind === 'DGN_V8') {
-    throw buildDgnV8DiagnosticError(file, sig);
+    try {
+      const v8Result = await parseV8DgnFile(file, encoding);
+      if (v8Result.stats.entityCount > 0) {
+        return v8Result;
+      }
+    } catch {
+      // Fall through to V8 diagnostic card
+    }
+    const reason = originalError instanceof Error ? originalError.message : undefined;
+    throw buildDgnV8DiagnosticError(file, sig, reason);
   }
 
   // Try opening directly via GDAL-JS vector driver (e.g. non-standard DXF, GML, GeoJSON, KML, V7 DGN)
@@ -755,9 +784,9 @@ export async function parseCADFile(
   const sig = await inspectCADFileSignature(file);
   const declaredFormat = detectFormat(file);
 
-  // 1. Immediate V8 DGN detection with full OLE2 container diagnostics
+  // 1. Direct native MicroStation V8 DGN parsing (OLE2 CFB + Zlib + Model/Level/Geometry decoding)
   if (sig.kind === 'DGN_V8') {
-    throw buildDgnV8DiagnosticError(file, sig);
+    return parseDGNFile(file, sig, encoding);
   }
 
   // 2. Signature-based auto-routing when extension does not match binary content

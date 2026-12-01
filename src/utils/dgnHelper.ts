@@ -418,26 +418,28 @@ export async function convertFileToV7DgnWithGdal(
  */
 export function buildDgnV8DiagnosticError(
   file: File,
-  signature: CADFileSignatureInfo
+  signature: CADFileSignatureInfo,
+  detailReason?: string
 ): CADDiagnosticError {
   const streams = signature.ole2?.streamNames || [];
   const streamPreview = streams.length > 0 ? streams.slice(0, 6).join(', ') : 'Dgn~H / OLE2';
   const summary =
     `Dosya MicroStation V8 DGN (OLE2 / CFB v${signature.ole2?.cfbMajorVersion || 3}) formatındadır ` +
     `(tespit edilen akışlar: ${streamPreview}). ` +
-    `Tarayıcı içi açık kaynaklı GDAL/OGR motoru kapalı kaynaklı Open Design Alliance (ODA) V8 sürücüsünü içermediğinden ` +
-    `V8 DGN geometrisini doğrudan okuyamaz veya V7'ye dönüştüremez.`;
+    (detailReason
+      ? `Yerleşik V8 okuyucu geometrileri çıkaramadı (${detailReason}).`
+      : `V8 dosya içeriğinde okunabilir standart vektör çizim öğesi bulunamadı.`);
 
   return new CADDiagnosticError(summary, {
     code: 'DGN_V8_UNSUPPORTED',
-    title: 'MicroStation V8 DGN Tespit Edildi',
+    title: 'MicroStation V8 DGN Tanılama Bilgisi',
     summary,
     fileName: file.name,
     signature,
     steps: [
-      "MicroStation, Bentley View veya NetCAD'de dosyayı açın.",
-      "'File → Save As / Farklı Kaydet' menüsünden 'MicroStation V7 Files (*.dgn)' veya 'AutoCAD (*.dwg / *.dxf)' seçin.",
-      'Oluşan V7 DGN, DXF veya DWG dosyasını bu alana yükleyin.',
+      'Dosyanın şifreli veya boş/yalnızca harici referans (XREF) bağlantılı olmadığından emin olun.',
+      "Gerekirse MicroStation, Bentley View veya NetCAD'de açıp 'Save As → MicroStation V7 Files (*.dgn)' veya 'DXF/DWG' olarak kaydedin.",
+      'Oluşan dosyayı tekrar yükleyin.',
     ],
   });
 }

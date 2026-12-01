@@ -21,7 +21,9 @@ import {
   FileSpreadsheet,
   Download,
   Info,
-  Maximize2
+  Maximize2,
+  Package,
+  ExternalLink
 } from 'lucide-react';
 
 const About: React.FC = () => {
@@ -576,6 +578,196 @@ const About: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Açık Kaynak Kütüphaneleri ve Teknik Referanslar */}
+      <div
+        id="open-source-libraries"
+        className="bg-white border border-slate-300 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+          <div>
+            <h3 className="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
+              <Package size={20} className="text-cyan-700 shrink-0" />
+              Kullanılan Açık Kaynak Kütüphaneleri ve Referanslar
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-600 mt-1">
+              HydroFlood; coğrafi bilgi sistemleri, CAD dosya çözümleme, 3B görselleştirme ve mühendislik raporlaması için aşağıdaki açık kaynak yazılımlardan yararlanır.
+            </p>
+          </div>
+          <span className="self-start sm:self-auto px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+            22 Kütüphane &amp; Referans
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs sm:text-sm">
+          {/* 1. CBS, Harita, Projeksiyon & 3B / DEM */}
+          <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
+            <h4 className="font-bold text-slate-900 flex items-center gap-2 border-b border-slate-200 pb-2">
+              <Globe size={16} className="text-cyan-700 shrink-0" />
+              CBS, Harita, Projeksiyon &amp; 3B / DEM
+            </h4>
+            <ul className="space-y-2.5">
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">leaflet &amp; react-leaflet</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v1.9.4 / v5.0.0 · BSD-2-Clause / Hippocratic-2.1</span>
+                </div>
+                <p className="text-xs text-slate-600">2B etkileşimli uydu/sokak harita altlıkları, taşkın maskesi katmanları, kesit/eksen çizimi ve çizim araçları.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">three (Three.js)</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v0.187.0 · MIT</span>
+                </div>
+                <p className="text-xs text-slate-600">WebGL tabanlı 3B arazi modeli, OrbitControls kamera yönetimi ve taşkın su yüzeyi görselleştirmesi.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">proj4</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v2.20.4 · MIT</span>
+                </div>
+                <p className="text-xs text-slate-600">TUREF TM, ITRF96, ED50, UTM ve WGS84 (EPSG:4326 / 3857) projeksiyon dönüşümleri.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">@turf/turf</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v7.3.5 · MIT</span>
+                </div>
+                <p className="text-xs text-slate-600">Mekansal geometri, enkesit profil uzunlukları, poligon alanı ve taşkın zarfı hesaplamaları.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">geotiff</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v3.0.5 · MIT</span>
+                </div>
+                <p className="text-xs text-slate-600">GeoTIFF (`.tif`) sayısal yükseklik modellerini tarayıcıda okuma ve DEM üretimi için GeoTIFF dosyası oluşturma.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">delaunator</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v5.1.0 · ISC</span>
+                </div>
+                <p className="text-xs text-slate-600">CAD nokta ve eşyükselti verilerinden hızlı Delaunay üçgenleme (TIN) ile DEM raster yüzeyi enterpolasyonu.</p>
+              </li>
+            </ul>
+          </div>
+
+          {/* 2. CAD Dosya Biçimleri & Dönüşüm */}
+          <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
+            <h4 className="font-bold text-slate-900 flex items-center gap-2 border-b border-slate-200 pb-2">
+              <Layers size={16} className="text-cyan-700 shrink-0" />
+              CAD Dosya Okuma &amp; Biçim Dönüştürme
+            </h4>
+            <ul className="space-y-2.5">
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">dxf-parser</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v1.1.2 · MIT</span>
+                </div>
+                <p className="text-xs text-slate-600">AutoCAD ASCII DXF çizimlerinden katman, çizgi, yay, blok (INSERT) ve metin (TEXT/MTEXT) verilerini çözümleme.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">@mlightcad/libredwg-web</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v0.9.0 · GPL-3.0 (GNU LibreDWG WASM)</span>
+                </div>
+                <p className="text-xs text-slate-600">AutoCAD ikili DWG (R13–R2018+) dosyalarını Web Worker içinde tarayıcıda doğrudan okuma.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">gdal3.js</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v2.8.1 · MIT / GDAL X-MIT (WASM)</span>
+                </div>
+                <p className="text-xs text-slate-600">Tarayıcı içi GDAL/OGR WebAssembly motoru ile MicroStation V7 DGN okuma ve V7 DGN formatına dışa aktarma.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <a
+                    href="https://github.com/xware-net/v8file.net"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-cyan-800 hover:text-cyan-600 underline decoration-cyan-600/40 font-mono text-xs inline-flex items-center gap-1"
+                  >
+                    xware-net/v8file.net
+                    <ExternalLink size={11} />
+                  </a>
+                  <span className="text-[11px] text-slate-500 font-mono">Açık Kaynak Referans · MIT</span>
+                </div>
+                <p className="text-xs text-slate-600">MicroStation V8 DGN (OLE2/CFB konteyner, zlib önbellek akışları, model/seviye/geometri ikili yapısı) çözümleyicisinin temel aldığı referans tasarım.</p>
+              </li>
+            </ul>
+          </div>
+
+          {/* 3. Raporlama & Dışa Aktarım */}
+          <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
+            <h4 className="font-bold text-slate-900 flex items-center gap-2 border-b border-slate-200 pb-2">
+              <FileSpreadsheet size={16} className="text-cyan-700 shrink-0" />
+              Raporlama &amp; Veri Dışa Aktarımı
+            </h4>
+            <ul className="space-y-2.5">
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">jspdf &amp; jspdf-autotable</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v4.2.0 / v5.0.7 · MIT</span>
+                </div>
+                <p className="text-xs text-slate-600">1B ve 2B hidrolik analiz sonuçlarını tablo ve özetlerle birlikte PDF mühendislik raporu olarak üretme.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">xlsx (SheetJS Community)</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v0.18.5 · Apache-2.0</span>
+                </div>
+                <p className="text-xs text-slate-600">Enkesit hidrolik parametreleri, su kotları, Froude sayıları ve debi tablolarını Excel (`.xlsx`) formatında aktarma.</p>
+              </li>
+            </ul>
+          </div>
+
+          {/* 4. Arayüz, Animasyon & Derleme Altyapısı */}
+          <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
+            <h4 className="font-bold text-slate-900 flex items-center gap-2 border-b border-slate-200 pb-2">
+              <Cpu size={16} className="text-cyan-700 shrink-0" />
+              Arayüz, Animasyon &amp; Uygulama Altyapısı
+            </h4>
+            <ul className="space-y-2.5">
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">react &amp; react-dom</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v19.0.0 · MIT</span>
+                </div>
+                <p className="text-xs text-slate-600">Modüler bileşen mimarisi ve reaktif kullanıcı arayüzü yönetimi.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">tailwindcss &amp; @tailwindcss/vite</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v4.1.14 · MIT</span>
+                </div>
+                <p className="text-xs text-slate-600">Duyarlı arayüz düzeni ve görsel tema stillendirme altyapısı.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">lucide-react</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v0.546.0 · ISC</span>
+                </div>
+                <p className="text-xs text-slate-600">Uygulama genelinde kullanılan vektörel arayüz ve harita araç simgeleri.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">motion</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v12.23.24 · MIT</span>
+                </div>
+                <p className="text-xs text-slate-600">Sayfa, sekme ve panel geçiş animasyonları.</p>
+              </li>
+              <li className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-slate-900 font-mono text-xs">vite &amp; typescript</span>
+                  <span className="text-[11px] text-slate-500 font-mono">v6.2.0 / v5.8.2 · MIT / Apache-2.0</span>
+                </div>
+                <p className="text-xs text-slate-600">Hızlı geliştirme sunucusu, Web Worker paketleme ve statik tip güvenliği.</p>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
     </motion.div>
   );
 };
