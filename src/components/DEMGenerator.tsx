@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   Layers, Play, Download, AlertTriangle, 
-  RefreshCw, Eye, Grid, Mountain, FileText,
+  RefreshCw, Eye, EyeOff, Grid, Mountain, FileText,
   Upload, FileCode, Sliders, ZoomIn, RotateCcw, ArrowRight,
-  Droplets
+  Droplets, Trash2, X, CheckCircle2, AlertCircle, Plus
 } from 'lucide-react';
 import { 
   extractPointsWithStatsFromCAD,
@@ -18,8 +18,17 @@ import {
   CADDiagnosticError,
   CADDiagnosticPayload,
   convertCADSourceToV7Dgn,
-  parseCADFile,
 } from '../utils/cadParser';
+import {
+  CADSheetEntry,
+  buildMergedCADState,
+  parseCADSheetBatch,
+} from '../utils/multiCadManager';
+import {
+  clearCachedCADSheets,
+  deleteCachedCADSheet,
+  updateCachedCADSheetVisibility,
+} from '../utils/workspaceCache';
 import CADDiagnosticCard from './CADDiagnosticCard';
 
 export interface CADLayer {
@@ -37,6 +46,11 @@ interface DEMGeneratorProps {
   setCrs: (crs: string) => void;
   dxfFileName: string | null;
   setDxfFileName: (name: string | null) => void;
+  cadSheets?: CADSheetEntry[];
+  setCadSheets?: React.Dispatch<React.SetStateAction<CADSheetEntry[]>>;
+  onToggleSheetVisibility?: (sheetId: string) => void;
+  onRemoveSheet?: (sheetId: string) => void;
+  onClearAllSheets?: () => void;
   onTransferToSimulation?: (demResult: DEMResult, ascText: string) => void;
 }
 
@@ -116,18 +130,27 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
   setCrs,
   dxfFileName,
   setDxfFileName,
+  cadSheets: propsCadSheets,
+  setCadSheets: propsSetCadSheets,
+  onToggleSheetVisibility,
+  onRemoveSheet,
+  onClearAllSheets,
   onTransferToSimulation
 }) => {
   const [mobileTab, setMobileTab] = useState<'controls' | 'preview'>('controls');
-  const [pendingFile, setPendingFile] = useState<File | null>(null);
-  const [loadedSourceFile, setLoadedSourceFile] = useState<File | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [localCadSheets, setLocalCadSheets] = useState<CADSheetEntry[]>([]);
   const [isParsing, setIsParsing] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number; currentName: string } | null>(null);
   const [uploadMessage, setUploadMessage] = useState<string | null>(null);
   const [cadDiagnostic, setCadDiagnostic] = useState<CADDiagnosticPayload | null>(null);
   const [parseErrorMsg, setParseErrorMsg] = useState<string | null>(null);
-  const [canExportV7, setCanExportV7] = useState<boolean>(false);
-  const [isExportingV7, setIsExportingV7] = useState<boolean>(false);
+  const [exportingSheetId, setExportingSheetId] = useState<string | null>(null);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  const cadSheets = propsCadSheets ?? localCadSheets;
+  const setCadSheets = propsSetCadSheets ?? setLocalCadSheets;
 
   const [cellSize, setCellSize] = useState<number>(2.0);
 
@@ -226,53 +249,94 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
     }
   }, [demResult]);
 
-  const parseSelectedFile = async (file: File) => {
-    const ext = file.name.split('.').pop()?.toUpperCase() || 'CAD';
+  // Standalone fallback sync if DEMGenerator is mounted without propsCadSheets
+  useEffect(() => {
+    if (propsCadSheets) return;
+    if (localCadSheets.length === 0) {
+      setDxfData(null);
+      setLayers([]);
+      setDxfFileName(null);
+      return;
+    }
+    const readyCount = localCadSheets.filter((s) => s.status === 'ready').length;
+    if (readyCount === 0) return;
+    const merged = buildMergedCADState(localCadSheets, layers);
+    setDxfData(merged.mergedParsed);
+    setLayers(merged.mergedLayers);
+    setDxfFileName(merged.mergedTitle);
+  }, [localCadSheets, propsCadSheets]);
+
+  const parseFilesBatch = async (files: File[], replaceExisting: boolean) => {
+    if (files.length === 0) return;
     setIsParsing(true);
     setErrorMsg(null);
     setParseErrorMsg(null);
     setCadDiagnostic(null);
-    setCanExportV7(false);
     setParseWarnings([]);
-    setUploadMessage(
-      ext === 'DWG' || ext === 'DGN'
-        ? `${ext} dosya sürümü algılanıyor ve WASM motoru hazırlanıyor...`
-        : `${ext} dosyası algılanıyor ve ayrıştırılıyor...`
-    );
+    setBatchProgress({ done: 0, total: files.length, currentName: files[0].name });
+    setUploadMessage(`${files.length} pafta sırayla ayrıştırılıyor...`);
 
     try {
-      const result = await parseCADFile(file);
-      setDxfData(result.parsed);
-      setDxfFileName(file.name);
-      setLoadedSourceFile(file);
-      setLayers(result.extractedLayers);
-      setDemResult(null);
-      setPendingFile(null);
-      setParseWarnings(result.warnings || []);
-      setCanExportV7(Boolean(result.stats.canExportV7Dgn));
-      setUploadMessage(
-        `${result.format} yüklendi: ${result.extractedLayers.length} katman, ${result.stats.entityCount} obje.`
-      );
+      const baseSheets = replaceExisting ? [] : cadSheets;
+      const result = await parseCADSheetBatch(files, baseSheets, {
+        encoding: 'auto',
+        onSheetsUpdate: (nextSheets) => {
+          setCadSheets(nextSheets);
+        },
+        onProgress: (done, total, currentName) => {
+          setBatchProgress({ done, total, currentName });
+          setUploadMessage(`Paftalar işleniyor (${done}/${total}): ${currentName}`);
+        },
+      });
+
+      const firstErr = result.sheets.find((s) => s.status === 'error');
+      if (firstErr) {
+        if (firstErr.diagnostic) setCadDiagnostic(firstErr.diagnostic);
+        if (result.successCount === 0) {
+          setParseErrorMsg(firstErr.errorMessage || 'Seçilen CAD dosyaları ayrıştırılamadı.');
+        } else {
+          setParseWarnings((prev) => [
+            ...prev,
+            `${result.errorCount} paftada hata oluştu, ${result.successCount} pafta başarıyla yüklendi.`,
+          ]);
+        }
+      }
+
+      if (result.quotaExceeded) {
+        setParseWarnings((prev) => [
+          ...prev,
+          'Tarayıcı önbellek kotası dolduğu için bazı paftalar yalnızca oturum belleğinde tutuldu.',
+        ]);
+      }
+
+      if (result.successCount > 0) {
+        setDemResult(null);
+        setPendingFiles([]);
+        const merged = buildMergedCADState(result.sheets, layers);
+        setUploadMessage(
+          `${merged.readyCount} pafta yüklendi (${merged.mergedLayers.length} katman, ${merged.totalEntities} obje).`
+        );
+      }
     } catch (err: any) {
       if (err instanceof CADDiagnosticError) {
         setCadDiagnostic(err.diagnostic);
         setParseErrorMsg(err.message);
       } else {
         setCadDiagnostic(null);
-        setParseErrorMsg(err?.message || 'CAD dosyası ayrıştırılamadı. Geçerli bir DXF, DWG veya V7 DGN seçtiğinizden emin olun.');
+        setParseErrorMsg(err?.message || 'CAD dosyaları ayrıştırılamadı.');
       }
       setUploadMessage(null);
     } finally {
       setIsParsing(false);
+      setBatchProgress(null);
     }
   };
 
-  const handleDownloadV7Dgn = async () => {
-    const targetFile = loadedSourceFile || pendingFile;
-    if (!targetFile || isExportingV7) return;
-    setIsExportingV7(true);
+  const handleDownloadSheetV7Dgn = async (sheet: CADSheetEntry) => {
+    if (!sheet.sourceFile || exportingSheetId) return;
+    setExportingSheetId(sheet.id);
     try {
-      const { blob, fileName } = await convertCADSourceToV7Dgn(targetFile);
+      const { blob, fileName } = await convertCADSourceToV7Dgn(sheet.sourceFile);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -282,32 +346,81 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (err: any) {
-      setParseWarnings((prev) => [...prev, err?.message || 'V7 DGN dosyası oluşturulamadı.']);
+      setParseWarnings((prev) => [...prev, `${sheet.fileName}: ${err?.message || 'V7 DGN oluşturulamadı.'}`]);
     } finally {
-      setIsExportingV7(false);
+      setExportingSheetId(null);
     }
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setPendingFile(file);
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    if (files.length === 0) return;
+    setPendingFiles(files);
     setErrorMsg(null);
     setParseErrorMsg(null);
     setCadDiagnostic(null);
-    setUploadMessage(`Dosya seçildi: ${file.name}`);
+    setUploadMessage(
+      files.length === 1
+        ? `Dosya seçildi: ${files[0].name}`
+        : `${files.length} pafta seçildi. "Paftaları Ayrıştır" ile yükleyebilirsiniz.`
+    );
+    e.target.value = '';
   };
 
-  const handleReplaceFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleAddFilesUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    await parseSelectedFile(file);
+    if (files.length === 0) return;
+    await parseFilesBatch(files, false);
   };
 
   const handleParseDXF = async () => {
-    if (!pendingFile) return;
-    await parseSelectedFile(pendingFile);
+    if (pendingFiles.length === 0) return;
+    await parseFilesBatch(pendingFiles, false);
+  };
+
+  const handleToggleSheet = (sheetId: string) => {
+    if (onToggleSheetVisibility) {
+      onToggleSheetVisibility(sheetId);
+    } else {
+      setCadSheets((prev) =>
+        prev.map((s) => {
+          if (s.id !== sheetId) return s;
+          const nextVis = !s.visible;
+          updateCachedCADSheetVisibility(sheetId, nextVis);
+          return { ...s, visible: nextVis };
+        })
+      );
+    }
+    setDemResult(null);
+  };
+
+  const handleRemoveSheet = (sheetId: string) => {
+    if (onRemoveSheet) {
+      onRemoveSheet(sheetId);
+    } else {
+      setCadSheets((prev) => prev.filter((s) => s.id !== sheetId));
+      deleteCachedCADSheet(sheetId);
+    }
+    setDemResult(null);
+  };
+
+  const handleClearSheets = () => {
+    if (onClearAllSheets) {
+      onClearAllSheets();
+    } else {
+      setCadSheets([]);
+      setDxfData(null);
+      setLayers([]);
+      setDxfFileName(null);
+      clearCachedCADSheets();
+    }
+    setDemResult(null);
+    setPendingFiles([]);
+    setParseErrorMsg(null);
+    setCadDiagnostic(null);
+    setParseWarnings([]);
+    setUploadMessage(null);
   };
 
   const toggleLayer = (layerName: string) => {
@@ -430,55 +543,146 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 min-h-0 overflow-hidden">
         
         {/* LEFT COLUMN: Controls & Parameters (1/4 Layout = lg:col-span-3) */}
-        <div className={`lg:col-span-3 flex flex-col h-full min-h-0 space-y-2.5 overflow-hidden ${
+        <div className={`lg:col-span-3 flex flex-col h-full min-h-0 space-y-2.5 overflow-y-auto custom-scrollbar pr-0.5 ${
           mobileTab === 'controls' ? 'flex' : 'hidden lg:flex'
         }`}>
           
-          {/* Card 1: CAD Dosya Kaynağı & Koordinat Sistemi */}
+          {/* Card 1: Çoklu CAD Dosya Kaynağı & Koordinat Sistemi */}
           <div className="bg-white border border-slate-300 rounded-2xl p-3 shrink-0 shadow-sm space-y-2.5">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                 <FileCode size={14} className="text-cyan-700" />
-                1. CAD Dosya Kaynağı
+                1. Çoklu CAD Dosya Kaynağı
               </h3>
               <span className="text-[10px] font-mono text-slate-500">
                 {dxfData ? cadFormat : 'DXF · DWG · DGN'}
               </span>
             </div>
 
-            {dxfData ? (
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 space-y-1.5">
+            {dxfData || cadSheets.length > 0 ? (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 space-y-2">
                 <div className="flex items-center justify-between text-xs gap-2">
-                  <span className="text-slate-900 font-mono font-bold truncate">{dxfFileName || 'CAD_Harita'}</span>
-                  <label className="text-[10px] text-cyan-700 hover:text-cyan-900 font-bold cursor-pointer shrink-0 underline">
-                    {isParsing ? 'Yükleniyor...' : 'Değiştir'}
-                    <input
-                      type="file"
-                      accept=".dxf,.dwg,.dgn,.geojson,.json,.kml,.gml,.gpkg,.zip"
+                  <span className="text-slate-900 font-mono font-bold truncate" title={dxfFileName || undefined}>
+                    {dxfFileName || 'CAD_Harita'}
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label className="text-[10px] text-cyan-700 hover:text-cyan-900 font-bold cursor-pointer flex items-center gap-0.5 underline">
+                      <Plus size={10} />
+                      <span>{isParsing ? 'Yükleniyor...' : 'Pafta Ekle'}</span>
+                      <input
+                        type="file"
+                        multiple
+                        accept=".dxf,.dwg,.dgn,.geojson,.json,.kml,.gml,.gpkg,.zip"
+                        disabled={isParsing}
+                        onChange={handleAddFilesUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleClearSheets}
                       disabled={isParsing}
-                      onChange={handleReplaceFileUpload}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-                <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 font-mono tabular-nums">
-                  <span className="text-slate-600 font-sans">Aktif Katman</span>
-                  <div className="flex items-center gap-2">
-                    {canExportV7 && (loadedSourceFile || pendingFile) && (
-                      <button
-                        type="button"
-                        onClick={handleDownloadV7Dgn}
-                        disabled={isExportingV7}
-                        className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 text-[10px] font-sans font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                        title="GDAL-JS ile MicroStation V7 DGN kopyası indir"
-                      >
-                        <Download size={10} />
-                        <span>{isExportingV7 ? 'Dönüşüyor...' : 'V7 İndir'}</span>
-                      </button>
-                    )}
-                    <span className="text-emerald-700 font-bold">{activeLayers.length} / {layers.length}</span>
+                      className="text-[10px] text-red-600 hover:underline font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      Temizle
+                    </button>
                   </div>
                 </div>
+
+                {batchProgress && (
+                  <div className="space-y-1">
+                    <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-cyan-600 transition-all duration-200"
+                        style={{
+                          width: `${Math.round((batchProgress.done / Math.max(1, batchProgress.total)) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                    <p className="text-[10px] text-slate-600 truncate font-mono tabular-nums">
+                      {batchProgress.done}/{batchProgress.total} · {batchProgress.currentName}
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-200 font-mono tabular-nums">
+                  <span className="text-slate-600 font-sans">Aktif Katman</span>
+                  <span className="text-emerald-700 font-bold">{activeLayers.length} / {layers.length}</span>
+                </div>
+
+                {cadSheets.length > 0 && (
+                  <div className="max-h-32 overflow-y-auto space-y-1 pr-0.5 custom-scrollbar pt-1 border-t border-slate-200">
+                    {cadSheets.map((sheet) => (
+                      <div
+                        key={sheet.id}
+                        className={`p-1.5 rounded-lg border text-[10px] flex items-center justify-between gap-1.5 ${
+                          sheet.status === 'error'
+                            ? 'bg-red-50 border-red-200 text-red-900'
+                            : 'bg-white border-slate-200 text-slate-800'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            {sheet.status === 'parsing' || sheet.status === 'pending' ? (
+                              <RefreshCw size={10} className="text-cyan-600 animate-spin shrink-0" />
+                            ) : sheet.status === 'error' ? (
+                              <AlertCircle size={10} className="text-red-600 shrink-0" />
+                            ) : (
+                              <CheckCircle2 size={10} className="text-emerald-600 shrink-0" />
+                            )}
+                            <span className="font-semibold truncate" title={sheet.fileName}>
+                              {sheet.fileName}
+                            </span>
+                          </div>
+                          <div className="text-[9px] text-slate-500 font-mono tabular-nums truncate pl-3.5">
+                            {sheet.status === 'error'
+                              ? sheet.errorMessage || 'Ayrıştırma hatası'
+                              : sheet.status === 'ready'
+                              ? `${sheet.format} · ${sheet.entityCount} obje`
+                              : 'Kuyrukta...'}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {sheet.status === 'ready' && sheet.canExportV7Dgn && sheet.sourceFile && (
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadSheetV7Dgn(sheet)}
+                              disabled={exportingSheetId === sheet.id}
+                              className="p-1 rounded bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                              title="MicroStation V7 DGN kopyası indir"
+                            >
+                              <Download size={10} />
+                            </button>
+                          )}
+                          {sheet.status === 'ready' && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleSheet(sheet.id)}
+                              className={`p-1 rounded border cursor-pointer ${
+                                sheet.visible
+                                  ? 'bg-cyan-50 border-cyan-200 text-cyan-700'
+                                  : 'bg-slate-50 border-slate-200 text-slate-400'
+                              }`}
+                              title={sheet.visible ? 'Paftayı Gizle' : 'Paftayı Göster'}
+                            >
+                              {sheet.visible ? <Eye size={10} /> : <EyeOff size={10} />}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSheet(sheet.id)}
+                            disabled={isParsing}
+                            className="p-1 rounded bg-slate-50 border border-slate-200 text-slate-500 hover:text-red-600 cursor-pointer disabled:opacity-50"
+                            title="Paftayı Kaldır"
+                          >
+                            <X size={10} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {parseWarnings.length > 0 && (
                   <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 leading-snug">
                     {parseWarnings.join(' ')}
@@ -490,21 +694,66 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
               </div>
             ) : (
               <div className="space-y-2">
-                <label className="border-2 border-dashed border-slate-300 hover:border-cyan-600 bg-slate-50 hover:bg-slate-100/80 rounded-xl p-2.5 text-center cursor-pointer block transition-colors shadow-sm">
+                <label
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragOver(true);
+                  }}
+                  onDragLeave={() => setIsDragOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragOver(false);
+                    const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+                    if (files.length > 0) {
+                      setPendingFiles(files);
+                      setErrorMsg(null);
+                      setParseErrorMsg(null);
+                      setCadDiagnostic(null);
+                      setUploadMessage(
+                        files.length === 1
+                          ? `Dosya seçildi: ${files[0].name}`
+                          : `${files.length} pafta seçildi. "Paftaları Ayrıştır" ile yükleyebilirsiniz.`
+                      );
+                    }
+                  }}
+                  className={`border-2 border-dashed rounded-xl p-2.5 text-center cursor-pointer block transition-colors shadow-sm ${
+                    isDragOver
+                      ? 'border-cyan-600 bg-cyan-50'
+                      : 'border-slate-300 hover:border-cyan-600 bg-slate-50 hover:bg-slate-100/80'
+                  }`}
+                >
                   <Upload size={18} className="mx-auto text-slate-500 mb-1" />
-                  <span className="text-xs text-slate-800 font-bold block">.dxf / .dwg / .dgn Dosyası Seçin</span>
-                  <span className="text-[10px] text-slate-500 block">Tarayıcı Tabanlı WASM CAD Motoru</span>
-                  <input type="file" accept=".dxf,.dwg,.dgn,.geojson,.json,.kml,.gml,.gpkg,.zip" onChange={handleFileUpload} className="hidden" />
+                  <span className="text-xs text-slate-800 font-bold block">
+                    Tekli veya Çoklu (.dxf / .dwg / .dgn) Pafta Seçin
+                  </span>
+                  <span className="text-[10px] text-slate-500 block">
+                    10+ DGN paftası birlikte yüklenip tek DEM'de birleştirilebilir
+                  </span>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".dxf,.dwg,.dgn,.geojson,.json,.kml,.gml,.gpkg,.zip"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
                 </label>
 
-                {pendingFile && (
+                {pendingFiles.length > 0 && (
                   <button
                     onClick={handleParseDXF}
                     disabled={isParsing}
                     className="w-full py-2 bg-cyan-700 hover:bg-cyan-800 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
                   >
                     {isParsing ? <RefreshCw size={13} className="animate-spin" /> : <Eye size={13} />}
-                    <span>{isParsing ? 'Ayrıştırılıyor...' : 'CAD Dosyasını Ayrıştır'}</span>
+                    <span>
+                      {isParsing
+                        ? batchProgress
+                          ? `İşleniyor (${batchProgress.done}/${batchProgress.total})...`
+                          : 'Ayrıştırılıyor...'
+                        : pendingFiles.length > 1
+                        ? `${pendingFiles.length} Paftayı Ayrıştır ve Birleştir`
+                        : 'CAD Dosyasını Ayrıştır'}
+                    </span>
                   </button>
                 )}
 

@@ -1,8 +1,8 @@
 import * as turf from '@turf/turf';
-import * as GeoTIFF from 'geotiff';
 import proj4 from 'proj4';
 import { Feature, LineString } from 'geojson';
 import { reprojectCanvasToWgs84 } from './geoReproject';
+import { streamGeoTiffFromFile } from './geoTiffStream';
 
 export interface ProfilePoint {
   x: number;
@@ -848,17 +848,18 @@ export async function loadDEM(file: File): Promise<LoadedDEMRaster> {
       };
     }
 
-    const arrayBuffer = await file.arrayBuffer();
-    const tiff = await GeoTIFF.fromArrayBuffer(arrayBuffer);
-    const image = await tiff.getImage();
-    const bbox = image.getBoundingBox(); // [minX, minY, maxX, maxY]
-    const width = image.getWidth();
-    const height = image.getHeight();
-    const noDataVal = image.getGDALNoData() ?? -9999;
-    const rasters = await image.readRasters();
-    const data = rasters[0] as Float32Array | Int16Array | Uint16Array;
+    const streamed = await streamGeoTiffFromFile(file, {
+      maxDim: 2048,
+      maxPixels: 2048 * 2048,
+    });
 
-    return { bbox, width, height, data, noDataVal };
+    return {
+      bbox: streamed.bbox,
+      width: streamed.width,
+      height: streamed.height,
+      data: streamed.data,
+      noDataVal: streamed.noDataVal,
+    };
   })();
 
   demRasterCache.set(file, promise);
@@ -881,64 +882,12 @@ export async function buildDEMReliefOverlays(
   demFile: File,
   crsDef: string
 ): Promise<DEMReliefOverlays | null> {
-  let rawWidth = 0;
-  let rawHeight = 0;
-  let bbox: number[] = [0, 0, 0, 0];
-  let rawData: Float32Array | Int16Array | Uint16Array | null = null;
-  let noDataVal = -9999;
-
-  const lowerName = demFile.name.toLowerCase();
-  if (lowerName.endsWith('.asc')) {
-    const text = await demFile.text();
-    const lines = text.trim().split(/\r?\n/);
-    let ncols = 0, nrows = 0, xllcorner = 0, yllcorner = 0, cellsize = 10;
-    let isCenter = false;
-    let dataStartIdx = 0;
-    for (let i = 0; i < Math.min(12, lines.length); i++) {
-      const parts = lines[i].trim().split(/\s+/);
-      if (parts.length < 2) continue;
-      const key = parts[0].toLowerCase();
-      const val = Number(parts[1]);
-      if (key === 'ncols') { ncols = val; dataStartIdx = i + 1; }
-      else if (key === 'nrows') { nrows = val; dataStartIdx = i + 1; }
-      else if (key === 'xllcorner') { xllcorner = val; dataStartIdx = i + 1; }
-      else if (key === 'xllcenter') { xllcorner = val; isCenter = true; dataStartIdx = i + 1; }
-      else if (key === 'yllcorner') { yllcorner = val; dataStartIdx = i + 1; }
-      else if (key === 'yllcenter') { yllcorner = val; isCenter = true; dataStartIdx = i + 1; }
-      else if (key === 'cellsize') { cellsize = val; dataStartIdx = i + 1; }
-      else if (key === 'nodata_value') { noDataVal = val; dataStartIdx = i + 1; }
-      else break;
-    }
-    if (ncols <= 1 || nrows <= 1) return null;
-    if (isCenter) {
-      xllcorner -= cellsize * 0.5;
-      yllcorner -= cellsize * 0.5;
-    }
-    rawWidth = ncols;
-    rawHeight = nrows;
-    bbox = [xllcorner, yllcorner, xllcorner + ncols * cellsize, yllcorner + nrows * cellsize];
-    const parsed = new Float32Array(ncols * nrows);
-    parsed.fill(NaN);
-    let idx = 0;
-    for (let i = dataStartIdx; i < lines.length && idx < parsed.length; i++) {
-      const tokens = lines[i].trim().split(/\s+/);
-      for (let j = 0; j < tokens.length && idx < parsed.length; j++) {
-        if (tokens[j] === '') continue;
-        parsed[idx++] = Number(tokens[j]);
-      }
-    }
-    rawData = parsed;
-  } else {
-    const arrayBuffer = await demFile.arrayBuffer();
-    const tiff = await GeoTIFF.fromArrayBuffer(arrayBuffer);
-    const image = await tiff.getImage();
-    bbox = image.getBoundingBox();
-    rawWidth = image.getWidth();
-    rawHeight = image.getHeight();
-    noDataVal = image.getGDALNoData() ?? -9999;
-    const rasters = await image.readRasters();
-    rawData = rasters[0] as Float32Array | Int16Array | Uint16Array;
-  }
+  const loaded = await loadDEM(demFile);
+  const rawWidth = loaded.width;
+  const rawHeight = loaded.height;
+  const bbox = loaded.bbox;
+  const rawData = loaded.data;
+  const noDataVal = loaded.noDataVal;
 
   if (!rawData || rawWidth < 2 || rawHeight < 2) return null;
 

@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Upload, Play, Droplets, Map as MapIcon, Info, AlertCircle, Download, Globe, Layers, BarChart3, X, ChevronRight, ChevronLeft, FileText, MapPin, HelpCircle, Bell } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import BathtubWorker from './workers/bathtub-worker?worker';
-import * as GeoTIFF from 'geotiff';
 import proj4 from 'proj4';
 import * as turf from '@turf/turf';
 import { jsPDF } from 'jspdf';
@@ -25,6 +24,22 @@ import ITwinWorkspace from './components/ITwinWorkspace';
 import { extractDemBoundaryPolygons } from './utils/demBoundary';
 import { reprojectCanvasToWgs84 } from './utils/geoReproject';
 import { MIN_FLOOD_DEPTH, enforceSourceConnectedFloodMask } from './utils/floodMask';
+import { streamGeoTiffFromFile } from './utils/geoTiffStream';
+import {
+  CADSheetEntry,
+  buildMergedCADState,
+  hydrateSheetsFromCache,
+} from './utils/multiCadManager';
+import {
+  clearAllWorkspaceCache,
+  clearCachedCADSheets,
+  deleteCachedCADSheet,
+  loadCachedDEM,
+  loadWorkspaceMeta,
+  saveCachedDEM,
+  saveWorkspaceMeta,
+  updateCachedCADSheetVisibility,
+} from './utils/workspaceCache';
 
 // Common Turkish and International Coordinate Systems with EPSG Codes
 const CRS_LIST = [
@@ -120,10 +135,12 @@ const MANNING_PRESETS = [
 export default function App() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'one-d-analysis'>('dashboard');
   const [dxfSubTab, setDxfSubTab] = useState<'viewer' | 'converter'>('viewer');
+  const [cadSheets, setCadSheets] = useState<CADSheetEntry[]>([]);
   const [dxfData, setDxfData] = useState<any>(null);
   const [dxfLayers, setDxfLayers] = useState<CADLayer[]>([]);
   const [dxfCrs, setDxfCrs] = useState<string>('NONE');
   const [dxfFileName, setDxfFileName] = useState<string | null>(null);
+  const [isCacheHydrated, setIsCacheHydrated] = useState(false);
   const [currentStep, setCurrentStep] = useState(1);
   const [dem, setDem] = useState<DEMData | null>(null);
   const [params, setParams] = useState({
@@ -189,6 +206,132 @@ export default function App() {
       if (workerRef.current) workerRef.current.terminate();
     };
   }, []);
+
+  // Açılışta IndexedDB önbelleğinden CAD paftalarını, son DEM verisini ve CRS tercihini geri yükle
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [cachedSheets, cachedCrs, cachedDem] = await Promise.all([
+          hydrateSheetsFromCache(),
+          loadWorkspaceMeta<string>('dxfCrs'),
+          loadCachedDEM('active-2d-dem'),
+        ]);
+
+        if (cancelled) return;
+
+        if (cachedCrs && typeof cachedCrs === 'string') {
+          setDxfCrs(cachedCrs);
+        }
+
+        if (cachedSheets.length > 0) {
+          setCadSheets(cachedSheets);
+        }
+
+        if (cachedDem && cachedDem.data instanceof Float32Array && cachedDem.width > 1 && cachedDem.height > 1) {
+          setDemFileName(cachedDem.fileName);
+          if (cachedDem.crsCode) {
+            const matchedCrs = CRS_LIST.find((c) => c.code === cachedDem.crsCode);
+            if (matchedCrs) setSelectedCRS(matchedCrs);
+          }
+          setDem({
+            data: cachedDem.data,
+            slope: cachedDem.slope,
+            width: cachedDem.width,
+            height: cachedDem.height,
+            min: cachedDem.min,
+            max: cachedDem.max,
+            xll: cachedDem.xll,
+            yll: cachedDem.yll,
+            cellSize: cachedDem.cellSize,
+          });
+          if (cachedDem.validationReport) {
+            setValidationReport(cachedDem.validationReport);
+          }
+          setCoords({
+            lon: cachedDem.xll,
+            lat: cachedDem.yll,
+            cellSize: cachedDem.cellSize,
+          });
+          setParams((prev) => ({
+            ...prev,
+            sourceX: Math.floor(cachedDem.width / 2),
+            sourceY: Math.floor(cachedDem.height / 2),
+          }));
+
+          const flowWorker = new Worker(new URL('./workers/flow-accumulation-worker.ts', import.meta.url), { type: 'module' });
+          flowWorker.onmessage = (e) => {
+            if (e.data.accumulation) {
+              setFlowAcc(e.data.accumulation);
+              flowWorker.terminate();
+            }
+          };
+          flowWorker.postMessage({
+            dem: cachedDem.data,
+            width: cachedDem.width,
+            height: cachedDem.height,
+            params: { cellSize: cachedDem.cellSize },
+          });
+        }
+      } catch (err) {
+        console.warn('IndexedDB oturum geri yükleme atlandı:', err);
+      } finally {
+        if (!cancelled) setIsCacheHydrated(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Görünür CAD paftaları değiştikçe birleşik sahne ve katmanları otomatik güncelle
+  useEffect(() => {
+    if (!isCacheHydrated && cadSheets.length === 0) return;
+    if (cadSheets.length === 0) {
+      setDxfData(null);
+      setDxfLayers([]);
+      setDxfFileName(null);
+      return;
+    }
+
+    const readyCount = cadSheets.filter((s) => s.status === 'ready').length;
+    if (readyCount === 0) return;
+
+    const merged = buildMergedCADState(cadSheets, dxfLayers);
+    setDxfData(merged.mergedParsed);
+    setDxfLayers(merged.mergedLayers);
+    setDxfFileName(merged.mergedTitle);
+  }, [cadSheets, isCacheHydrated]);
+
+  useEffect(() => {
+    if (!isCacheHydrated) return;
+    saveWorkspaceMeta('dxfCrs', dxfCrs);
+  }, [dxfCrs, isCacheHydrated]);
+
+  const handleToggleCADSheetVisibility = (sheetId: string) => {
+    setCadSheets((prev) =>
+      prev.map((s) => {
+        if (s.id !== sheetId) return s;
+        const nextVisible = !s.visible;
+        updateCachedCADSheetVisibility(sheetId, nextVisible);
+        return { ...s, visible: nextVisible };
+      })
+    );
+  };
+
+  const handleRemoveCADSheet = (sheetId: string) => {
+    setCadSheets((prev) => prev.filter((s) => s.id !== sheetId));
+    deleteCachedCADSheet(sheetId);
+  };
+
+  const handleClearAllCADSheets = () => {
+    setCadSheets([]);
+    setDxfData(null);
+    setDxfLayers([]);
+    setDxfFileName(null);
+    clearCachedCADSheets();
+  };
 
   useEffect(() => {
     // No auto-trigger for hydraulic
@@ -840,7 +983,7 @@ export default function App() {
         };
         reader.onload = async (event) => {
           const text = event.target?.result as string;
-          await parseASCII(text);
+          await parseASCII(text, file.name, file.size);
         };
         reader.onerror = () => {
           setIsDemLoading(false);
@@ -865,79 +1008,32 @@ export default function App() {
 
   const handleGeoTIFF = async (file: File) => {
     try {
-      setDemUploadProgress(15);
-      setDemLoadingStatus('GeoTIFF tamponu (buffer) okunuyor...');
-      await new Promise(r => setTimeout(r, 10));
+      const streamed = await streamGeoTiffFromFile(file, {
+        maxDim: 2048,
+        maxPixels: 2048 * 2048,
+        fallbackOrigin: { xll: coords.lon, yll: coords.lat, cellSize: 10 },
+        onProgress: (pct, message) => {
+          setDemUploadProgress(pct);
+          setDemLoadingStatus(message);
+        },
+      });
 
-      const arrayBuffer = await file.arrayBuffer();
-      
-      setDemUploadProgress(30);
-      setDemLoadingStatus('TIFF görüntüsü ayrıştırılıyor...');
-      await new Promise(r => setTimeout(r, 10));
-
-      const tiff = await GeoTIFF.fromArrayBuffer(arrayBuffer);
-      const image = await tiff.getImage();
-      
-      setDemUploadProgress(45);
-      setDemLoadingStatus('Raster piksel matrisi çıkarılıyor...');
-      await new Promise(r => setTimeout(r, 10));
-
-      const rasters = await image.readRasters();
-      const data = rasters[0] as any;
-      
-      const width = image.getWidth();
-      const height = image.getHeight();
-      
-      let xll = coords.lon;
-      let yll = coords.lat;
-      let cellSize = 10;
-
-      try {
-        const bbox = image.getBoundingBox();
-        if (bbox && bbox.length >= 4 && !isNaN(bbox[0]) && !isNaN(bbox[1])) {
-          xll = bbox[0];
-          yll = bbox[1];
-          cellSize = Math.abs((bbox[2] - bbox[0]) / width);
-        } else {
-          const origin = image.getOrigin();
-          const res = image.getResolution();
-          cellSize = res ? Math.abs(res[0]) : 10;
-          xll = origin ? origin[0] : coords.lon;
-          yll = origin ? origin[1] - (height * cellSize) : coords.lat;
-        }
-      } catch (e) {
-        const origin = image.getOrigin();
-        const res = image.getResolution();
-        cellSize = res ? Math.abs(res[0]) : 10;
-        xll = origin ? origin[0] : coords.lon;
-        yll = origin ? origin[1] - (height * cellSize) : coords.lat;
-      }
-      
-      setDemUploadProgress(65);
-      setDemLoadingStatus('Yükseklik değerleri ve NoData taranıyor...');
-      await new Promise(r => setTimeout(r, 10));
-
-      const noDataVal = image.getGDALNoData() ?? -9999;
-      let min = Infinity, max = -Infinity;
-      let validSum = 0, validCount = 0;
-      const floatData = new Float32Array(width * height);
-      for (let i = 0; i < data.length; i++) {
-        const val = data[i];
-        if (isNaN(val) || val <= -9000 || val === noDataVal) {
-          floatData[i] = NaN;
-        } else {
-          floatData[i] = val;
-          if (val < min) min = val;
-          if (val > max) max = val;
-          validSum += val;
-          validCount++;
-        }
-      }
-
-      if (validCount === 0) {
-        min = 0;
-        max = 1;
-      }
+      const {
+        data: floatData,
+        width,
+        height,
+        rawWidth,
+        rawHeight,
+        downsampleFactor,
+        xll,
+        yll,
+        cellSize,
+        rawCellSize,
+        min,
+        max,
+        validSum,
+        validCount,
+      } = streamed;
 
       setDemUploadProgress(80);
       setDemLoadingStatus('Eğim (Slope) matrisi hesaplanıyor...');
@@ -960,9 +1056,18 @@ export default function App() {
         params: { cellSize }
       });
 
-      setDemUploadProgress(95);
-      setDemLoadingStatus('Topografya haritaya yükleniyor...');
+      setDemUploadProgress(92);
+      setDemLoadingStatus('Topografya IndexedDB önbelleğine kaydediliyor...');
       await new Promise(r => setTimeout(r, 10));
+
+      const report = {
+        minHeight: min,
+        maxHeight: max,
+        avgHeight: validCount > 0 ? validSum / validCount : 0,
+        maxSlope: slopeInfo.maxSlope,
+        avgSlope: slopeInfo.avgSlope,
+        isValid: max > min && cellSize > 0
+      };
 
       setDem({
         data: floatData,
@@ -976,14 +1081,7 @@ export default function App() {
         cellSize
       });
 
-      setValidationReport({
-        minHeight: min,
-        maxHeight: max,
-        avgHeight: validCount > 0 ? validSum / validCount : 0,
-        maxSlope: slopeInfo.maxSlope,
-        avgSlope: slopeInfo.avgSlope,
-        isValid: max > min && cellSize > 0
-      });
+      setValidationReport(report);
       
       setCoords({
         lon: xll,
@@ -996,9 +1094,35 @@ export default function App() {
       setFloodImage(null);
       setSimSourceCell(null);
 
+      await saveCachedDEM({
+        id: 'active-2d-dem',
+        fileName: file.name,
+        fileSize: file.size,
+        crsCode: selectedCRS.code,
+        width,
+        height,
+        rawWidth,
+        rawHeight,
+        downsampleFactor,
+        min,
+        max,
+        xll,
+        yll,
+        cellSize,
+        rawCellSize,
+        data: floatData,
+        slope: slopeInfo.data,
+        validationReport: report,
+        updatedAt: Date.now(),
+      });
+
       setDemUploadProgress(100);
-      setDemLoadingStatus('Tamamlandı');
-      await new Promise(r => setTimeout(r, 200));
+      setDemLoadingStatus(
+        downsampleFactor > 1.05
+          ? `Tamamlandı (${rawWidth}×${rawHeight} → ${width}×${height} otomatik örneklendi)`
+          : 'Tamamlandı'
+      );
+      await new Promise(r => setTimeout(r, 250));
       setIsDemLoading(false);
     } catch (err) {
       console.error("GeoTIFF parsing error:", err);
@@ -1008,7 +1132,7 @@ export default function App() {
     }
   };
 
-  const parseASCII = async (text: string) => {
+  const parseASCII = async (text: string, sourceFileName = 'dem.asc', sourceFileSize = 0) => {
     try {
       setDemUploadProgress(40);
       setDemLoadingStatus('ASCII verisi satırlara ayrılıyor...');
@@ -1127,20 +1251,44 @@ export default function App() {
         cellSize
       });
 
-      setValidationReport({
+      const report = {
         minHeight: min,
         maxHeight: max,
         avgHeight: validCount > 0 ? validSum / validCount : 0,
         maxSlope: slopeInfo.maxSlope,
         avgSlope: slopeInfo.avgSlope,
         isValid: max > min && cellSize > 0
-      });
+      };
+
+      setValidationReport(report);
 
       setCoords({ lat: yll, lon: xll, cellSize });
       setParams(prev => ({ ...prev, sourceX: Math.floor(width / 2), sourceY: Math.floor(height / 2) }));
       setWaterDepth(null);
       setFloodImage(null);
       setSimSourceCell(null);
+
+      await saveCachedDEM({
+        id: 'active-2d-dem',
+        fileName: sourceFileName,
+        fileSize: sourceFileSize || text.length,
+        crsCode: selectedCRS.code,
+        width,
+        height,
+        rawWidth: width,
+        rawHeight: height,
+        downsampleFactor: 1,
+        min,
+        max,
+        xll,
+        yll,
+        cellSize,
+        rawCellSize: cellSize,
+        data,
+        slope: slopeInfo.data,
+        validationReport: report,
+        updatedAt: Date.now(),
+      });
 
       setDemUploadProgress(100);
       setDemLoadingStatus('Tamamlandı');
@@ -1770,7 +1918,24 @@ ${floodPolygons.join('\n')}
             />
           )}
           {activeTab === 'settings' && (
-            <Settings />
+            <Settings
+              onClearAllCache={async () => {
+                await clearAllWorkspaceCache();
+                setCadSheets([]);
+                setDxfData(null);
+                setDxfLayers([]);
+                setDxfFileName(null);
+                setDem(null);
+                setDemFileName(null);
+                setValidationReport(null);
+                setWaterDepth(null);
+                setFloodImage(null);
+                setElevationImage(null);
+                setReliefImage(null);
+                setStreamImage(null);
+                setFlowAcc(null);
+              }}
+            />
           )}
           {activeTab === 'about' && (
             <About />
@@ -1785,6 +1950,11 @@ ${floodPolygons.join('\n')}
               setCrs={setDxfCrs}
               dxfFileName={dxfFileName}
               setDxfFileName={setDxfFileName}
+              cadSheets={cadSheets}
+              setCadSheets={setCadSheets}
+              onToggleSheetVisibility={handleToggleCADSheetVisibility}
+              onRemoveSheet={handleRemoveCADSheet}
+              onClearAllSheets={handleClearAllCADSheets}
               onNavigateToDEMGenerator={() => setActiveTab('dem-generator')}
             />
           )}
@@ -1798,6 +1968,11 @@ ${floodPolygons.join('\n')}
               setCrs={setDxfCrs}
               dxfFileName={dxfFileName}
               setDxfFileName={setDxfFileName}
+              cadSheets={cadSheets}
+              setCadSheets={setCadSheets}
+              onToggleSheetVisibility={handleToggleCADSheetVisibility}
+              onRemoveSheet={handleRemoveCADSheet}
+              onClearAllSheets={handleClearAllCADSheets}
               onTransferToSimulation={(demResult, ascText) => {
                 const file = new File([ascText], `DEM_${demResult.cellSize}m.asc`, { type: 'text/plain' });
                 
