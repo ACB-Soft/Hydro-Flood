@@ -122,13 +122,24 @@ export function getExportItemAvailability(
           ? 'Bu modülde uygulanmaz'
           : 'Kaynak noktası seçilmedi',
     },
+    kml_cross_sections: {
+      applicable: isHydrodynamic,
+      available: isHydrodynamic && sectionsCount > 0,
+      statusText: !isHydrodynamic
+        ? 'Yalnızca Hidrodinamik Analizde'
+        : sectionsCount > 0
+          ? `Hazır · ${sectionsCount} hidrolik kesit`
+          : 'Enkesit çıkarılmadı',
+    },
     kml_flood_result: {
       applicable: !isDemGen,
       available: hasFloodResult,
       statusText: isDemGen
         ? 'Bu modülde uygulanmaz'
         : hasFloodResult
-          ? 'Hazır · Taşkın KML + GeoJSON'
+          ? isHydrodynamic
+            ? 'Hazır · RAS Mapper + Birleşik KML & GeoJSON'
+            : 'Hazır · Taşkın KML + GeoJSON'
           : 'Henüz taşkın simülasyonu çalıştırılmadı',
     },
     kml_structures: {
@@ -401,6 +412,45 @@ function buildStructuresKml(snapshot: ExportProjectSnapshot): string | null {
 </kml>`;
 }
 
+function buildCrossSectionsKml(snapshot: ExportProjectSnapshot): string | null {
+  const sections = snapshot.hydrodynamic?.sections || [];
+  const simResults = snapshot.hydrodynamic?.simResults || [];
+  if (sections.length === 0) return null;
+
+  const placemarks = sections
+    .map((sec, idx) => {
+      if (!sec.cutLine) return '';
+      const res = simResults[idx];
+      const isOver = res ? res.isOverbank : false;
+      const desc = res
+        ? `İstasyon: ${sec.station} m | Su Kotu: ${res.waterElevation.toFixed(2)} m | Derinlik: ${res.maxDepth.toFixed(2)} m | Hız: ${res.velocity.toFixed(2)} m/s | Froude: ${res.froudeNumber.toFixed(2)}`
+        : `İstasyon: ${sec.station} m`;
+      return `
+    <Placemark>
+      <name>Enkesit Km ${(sec.station / 1000).toFixed(3)}</name>
+      <description><![CDATA[${desc}]]></description>
+      <styleUrl>${isOver ? '#transectFlood' : '#transectNorm'}</styleUrl>
+      <LineString>
+        <tessellate>1</tessellate>
+        <coordinates>${sec.cutLine[0][1].toFixed(7)},${sec.cutLine[0][0].toFixed(7)},0 ${sec.cutLine[1][1].toFixed(7)},${sec.cutLine[1][0].toFixed(7)},0</coordinates>
+      </LineString>
+    </Placemark>`;
+    })
+    .filter(Boolean)
+    .join('');
+
+  if (!placemarks) return null;
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>Hidrolik Kesitler</name>
+    <Style id="transectNorm"><LineStyle><color>ff00ff00</color><width>2</width></LineStyle></Style>
+    <Style id="transectFlood"><LineStyle><color>ff0055ff</color><width>3</width></LineStyle></Style>${placemarks}
+  </Document>
+</kml>`;
+}
+
 function buildExcelWorkbookBuffer(snapshot: ExportProjectSnapshot, projectName: string): ArrayBuffer {
   const wb = XLSX.utils.book_new();
 
@@ -436,6 +486,34 @@ function buildExcelWorkbookBuffer(snapshot: ExportProjectSnapshot, projectName: 
         snapshot.dem?.fileName ||
         (snapshot.dem?.gridInput ? `${snapshot.dem.gridInput.cols}x${snapshot.dem.gridInput.rows}` : 'Yok'),
     },
+    ...(snapshot.moduleType === 'hydrodynamic' && snapshot.hydrodynamic
+      ? [
+          {
+            Parametre:
+              snapshot.hydrodynamic.rasMapperAreaM2 != null
+                ? 'Taşkın Yayılım Alanı (RAS Mapper)'
+                : 'Taşkın Yayılım Alanı',
+            Deger:
+              snapshot.hydrodynamic.rasMapperAreaM2 != null
+                ? `${Math.round(snapshot.hydrodynamic.rasMapperAreaM2).toLocaleString('tr-TR')} m² (${(
+                    snapshot.hydrodynamic.rasMapperAreaM2 / 10000
+                  ).toFixed(2)} ha)`
+                : snapshot.hydrodynamic.totalFloodAreaM2 != null
+                  ? `${Math.round(snapshot.hydrodynamic.totalFloodAreaM2).toLocaleString('tr-TR')} m² (${(
+                      snapshot.hydrodynamic.totalFloodAreaM2 / 10000
+                    ).toFixed(2)} ha)`
+                  : '-',
+          },
+          ...(snapshot.hydrodynamic.maxPixelDepthM != null
+            ? [
+                {
+                  Parametre: 'Maksimum Piksel Su Derinliği (RAS Mapper)',
+                  Deger: `${snapshot.hydrodynamic.maxPixelDepthM.toFixed(2)} m`,
+                },
+              ]
+            : []),
+        ]
+      : []),
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Proje_Ozeti');
 
@@ -655,6 +733,14 @@ export async function exportProjectAsZip(
     addedCount++;
   }
 
+  if (config.selectedItems.kml_cross_sections && snapshot.moduleType === 'hydrodynamic') {
+    const sectionsKml = buildCrossSectionsKml(snapshot);
+    if (sectionsKml) {
+      fVector.file('hidrolik_kesitler.kml', sectionsKml);
+      addedCount++;
+    }
+  }
+
   if (config.selectedItems.kml_structures && snapshot.moduleType === 'hydrodynamic') {
     const structKml = buildStructuresKml(snapshot);
     if (structKml) {
@@ -670,7 +756,7 @@ export async function exportProjectAsZip(
       addedCount++;
     }
     if (snapshot.hydrodynamic?.rasMapperKml) {
-      fVector.file('ras_mapper_tek_poligon.kml', snapshot.hydrodynamic.rasMapperKml);
+      fVector.file('ras_mapper_sonucu.kml', snapshot.hydrodynamic.rasMapperKml);
       addedCount++;
     }
     const geojson = snapshot.hydrodynamic?.floodGeoJson || snapshot.staticFlood?.floodGeoJson;
@@ -1075,6 +1161,20 @@ export async function exportProjectAsZip(
           }))
         : [],
       enkesitSonuclari: snapshot.hydrodynamic?.simResults || [],
+      rasMapperTaskinOzeti: snapshot.hydrodynamic
+        ? {
+            rasMapperAlanM2: snapshot.hydrodynamic.rasMapperAreaM2 ?? null,
+            rasMapperAlanHa:
+              snapshot.hydrodynamic.rasMapperAreaM2 != null
+                ? Number((snapshot.hydrodynamic.rasMapperAreaM2 / 10000).toFixed(4))
+                : null,
+            maksPikselDerinlikM: snapshot.hydrodynamic.maxPixelDepthM ?? null,
+            birincilTaskinAlaniM2:
+              snapshot.hydrodynamic.rasMapperAreaM2 ?? snapshot.hydrodynamic.totalFloodAreaM2 ?? null,
+            calismaAlaniEtkilenenM2: snapshot.hydrodynamic.studyAreaOverlapAreaM2 ?? null,
+            calismaAlaniEtkilenenYuzde: snapshot.hydrodynamic.studyAreaOverlapPercent ?? null,
+          }
+        : null,
       statikTaskinOzeti: snapshot.staticFlood
         ? {
             method: snapshot.staticFlood.method,

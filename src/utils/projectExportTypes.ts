@@ -14,6 +14,7 @@ export type ExportItemId =
   | 'kml_banks'
   | 'kml_study_area'
   | 'kml_source_point'
+  | 'kml_cross_sections'
   | 'kml_flood_result'
   | 'kml_structures'
   | 'dem_geotiff'

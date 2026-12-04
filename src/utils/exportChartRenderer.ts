@@ -933,8 +933,13 @@ export async function buildTurkishPdfReportBlob(
       { label: 'Maksimum Su Derinliği', value: `${maxDepth.toFixed(2)} m` },
       { label: 'Maksimum Akış Hızı', value: `${maxVel.toFixed(2)} m/s` },
       {
-        label: 'Taşkın Yayılım Alanı',
-        value: hydro.totalFloodAreaHa ? `${hydro.totalFloodAreaHa.toFixed(2)} ha` : '-',
+        label: hydro.rasMapperAreaM2 != null ? 'Taşkın Alanı (RAS Mapper)' : 'Taşkın Yayılım Alanı',
+        value:
+          hydro.rasMapperAreaM2 != null
+            ? `${(hydro.rasMapperAreaM2 / 10000).toFixed(2)} ha (${Math.round(hydro.rasMapperAreaM2).toLocaleString('tr-TR')} m²)`
+            : hydro.totalFloodAreaHa
+              ? `${hydro.totalFloodAreaHa.toFixed(2)} ha`
+              : '-',
       },
       {
         label: 'Sanat Yapısı Sayısı',

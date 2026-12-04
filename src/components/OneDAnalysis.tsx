@@ -192,8 +192,8 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
   const [showDemFloodDepthLayer, setShowDemFloodDepthLayer] = useState<boolean>(true);
   const [demFloodOverlay, setDemFloodOverlay] = useState<DEMFloodDepthOverlay | null>(null);
   const [isComputingDemFlood, setIsComputingDemFlood] = useState<boolean>(false);
-  const [showFloodPolygons, setShowFloodPolygons] = useState<boolean>(true);
-  const [showFloodBoundary, setShowFloodBoundary] = useState<boolean>(true);
+  const [showFloodPolygons, setShowFloodPolygons] = useState<boolean>(false);
+  const [showFloodBoundary, setShowFloodBoundary] = useState<boolean>(false);
   const [showWettedWidths, setShowWettedWidths] = useState<boolean>(true);
   const [showCenterlineLayer, setShowCenterlineLayer] = useState<boolean>(true);
   const [showTransectLines, setShowTransectLines] = useState<boolean>(false);
@@ -2276,110 +2276,39 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
     document.body.removeChild(link);
   };
 
-  // Build GeoJSON FeatureCollection for Hydrodynamic Flood Map
+  // Build GeoJSON FeatureCollection for Hydrodynamic Flood Map (RAS Mapper Primary + 5 Core Layers)
   const buildOneDGeoJsonObject = () => {
-    if (!floodMapData || floodMapData.reachPolygons.length === 0) return null;
+    const hasRasMapper = Boolean(demFloodOverlay?.floodPolygonParts && demFloodOverlay.floodPolygonParts.length > 0);
+    if (!hasRasMapper && (!floodMapData || floodMapData.reachPolygons.length === 0) && sections.length === 0) {
+      return null;
+    }
 
     const features: any[] = [];
 
-    // 1. Full Inundation Boundary Polygon Feature
-    features.push({
-      type: "Feature",
-      properties: {
-        name: `Hidrodinamik Taşkın Yayılım Sınırı (Q=${peakFlow} m³/s)`,
-        totalAreaM2: Math.round(floodMapData.totalFloodAreaM2),
-        totalAreaHa: Number(floodMapData.totalFloodAreaHa.toFixed(2)),
-        maxDepth: Number(maxDepthVal.toFixed(2)),
-        reachLengthKm: Number((floodMapData.totalLengthM / 1000).toFixed(3)),
-        peakFlow: peakFlow
-      },
-      geometry: {
-        type: "Polygon",
-        coordinates: [
-          [
-            ...floodMapData.fullFloodPolygon.map(([lat, lon]) => [lon, lat]),
-            [floodMapData.fullFloodPolygon[0][1], floodMapData.fullFloodPolygon[0][0]]
-          ]
-        ]
-      }
-    });
-
-    // 2. Individual Reach Polygons with Depth Categories (clipped if active)
-    if (clipFloodToStudyArea && studyAreaOverlap) {
-      studyAreaOverlap.clippedReaches.forEach((clipped, idx) => {
-        const reach = clipped.source;
-        features.push({
-          type: "Feature",
-          properties: {
-            reachId: idx + 1,
-            stationFrom: reach.stationFrom,
-            stationTo: reach.stationTo,
-            avgDepth: Number(reach.avgDepth.toFixed(2)),
-            avgWSE: Number(reach.avgWse.toFixed(2)),
-            avgWidth: Number(reach.avgWidth.toFixed(1)),
-            avgVelocity: Number(reach.avgVelocity.toFixed(2)),
-            areaM2: Math.round(clipped.areaM2),
-            depthCategory: reach.depthLabel,
-            clippedToStudyArea: true
-          },
-          geometry: {
-            type: "Polygon",
-            coordinates: [
-              [
-                ...clipped.coords.map(([lat, lon]) => [lon, lat]),
-                [clipped.coords[0][1], clipped.coords[0][0]]
-              ]
-            ]
-          }
-        });
-      });
-    } else {
-      floodMapData.reachPolygons.forEach((reach) => {
-        features.push({
-          type: "Feature",
-          properties: {
-            reachId: reach.id + 1,
-            stationFrom: reach.stationFrom,
-            stationTo: reach.stationTo,
-            avgDepth: Number(reach.avgDepth.toFixed(2)),
-            avgWSE: Number(reach.avgWse.toFixed(2)),
-            avgWidth: Number(reach.avgWidth.toFixed(1)),
-            avgVelocity: Number(reach.avgVelocity.toFixed(2)),
-            areaM2: Math.round(reach.areaM2),
-            depthCategory: reach.depthLabel
-          },
-          geometry: {
-            type: "Polygon",
-            coordinates: [
-              [
-                ...reach.coords.map(([lat, lon]) => [lon, lat]),
-                [reach.coords[0][1], reach.coords[0][0]]
-              ]
-            ]
-          }
-        });
-      });
-    }
-
-    // 2b. Single depth-independent RAS Mapper DEM Flood Polygon Feature
-    if (demFloodOverlay?.floodPolygonParts && demFloodOverlay.floodPolygonParts.length > 0) {
+    // 1. RAS Mapper DEM Flood Polygon(s) (Primary inundation geometry)
+    if (hasRasMapper && demFloodOverlay?.floodPolygonParts) {
       const rasParts = (clipFloodToStudyArea && studyAreaKml && studyAreaKml.polygons.length > 0)
         ? clipDEMFloodPolygonsToStudyArea(demFloodOverlay.floodPolygonParts, studyAreaKml.polygons)
         : demFloodOverlay.floodPolygonParts;
+
+      const rasAreaM2 = Math.round(
+        (clipFloodToStudyArea && demFloodOverlay.studyAreaPixelFloodM2 !== undefined)
+          ? demFloodOverlay.studyAreaPixelFloodM2
+          : demFloodOverlay.pixelFloodAreaM2
+      );
 
       if (rasParts.length === 1) {
         const p = rasParts[0];
         features.push({
           type: "Feature",
           properties: {
-            layerType: "ras_mapper_single_polygon",
-            name: `RAS Mapper DEM Taşkın Poligonu (Q=${peakFlow} m³/s)`,
-            pixelFloodAreaM2: Math.round(
-              (clipFloodToStudyArea && demFloodOverlay.studyAreaPixelFloodM2 !== undefined)
-                ? demFloodOverlay.studyAreaPixelFloodM2
-                : demFloodOverlay.pixelFloodAreaM2
-            ),
-            maxPixelDepth: demFloodOverlay.maxPixelDepth,
+            layerType: "ras_mapper_flood_polygon",
+            name: `RAS Mapper Taşkın Sonucu (Q=${peakFlow} m³/s)`,
+            totalAreaM2: rasAreaM2,
+            totalAreaHa: Number((rasAreaM2 / 10000).toFixed(2)),
+            maxPixelDepth: Number(demFloodOverlay.maxPixelDepth.toFixed(2)),
+            reachLengthKm: floodMapData ? Number((floodMapData.totalLengthM / 1000).toFixed(3)) : null,
+            peakFlow,
             clippedToStudyArea: Boolean(clipFloodToStudyArea && studyAreaKml)
           },
           geometry: {
@@ -2394,14 +2323,13 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
         features.push({
           type: "Feature",
           properties: {
-            layerType: "ras_mapper_single_polygon",
-            name: `RAS Mapper DEM Taşkın Poligonu (Q=${peakFlow} m³/s)`,
-            pixelFloodAreaM2: Math.round(
-              (clipFloodToStudyArea && demFloodOverlay.studyAreaPixelFloodM2 !== undefined)
-                ? demFloodOverlay.studyAreaPixelFloodM2
-                : demFloodOverlay.pixelFloodAreaM2
-            ),
-            maxPixelDepth: demFloodOverlay.maxPixelDepth,
+            layerType: "ras_mapper_flood_polygon",
+            name: `RAS Mapper Taşkın Sonucu (Q=${peakFlow} m³/s)`,
+            totalAreaM2: rasAreaM2,
+            totalAreaHa: Number((rasAreaM2 / 10000).toFixed(2)),
+            maxPixelDepth: Number(demFloodOverlay.maxPixelDepth.toFixed(2)),
+            reachLengthKm: floodMapData ? Number((floodMapData.totalLengthM / 1000).toFixed(3)) : null,
+            peakFlow,
             clippedToStudyArea: Boolean(clipFloodToStudyArea && studyAreaKml)
           },
           geometry: {
@@ -2413,9 +2341,32 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
           }
         });
       }
+    } else if (floodMapData && floodMapData.fullFloodPolygon.length >= 3) {
+      // Fallback only when DEM / RAS Mapper is unavailable
+      features.push({
+        type: "Feature",
+        properties: {
+          layerType: "cross_section_envelope_fallback",
+          name: `Hidrodinamik Taşkın Zarfı (Q=${peakFlow} m³/s)`,
+          totalAreaM2: Math.round(floodMapData.totalFloodAreaM2),
+          totalAreaHa: Number(floodMapData.totalFloodAreaHa.toFixed(2)),
+          maxDepth: Number(maxDepthVal.toFixed(2)),
+          reachLengthKm: Number((floodMapData.totalLengthM / 1000).toFixed(3)),
+          peakFlow
+        },
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              ...floodMapData.fullFloodPolygon.map(([lat, lon]) => [lon, lat]),
+              [floodMapData.fullFloodPolygon[0][1], floodMapData.fullFloodPolygon[0][0]]
+            ]
+          ]
+        }
+      });
     }
 
-    // 3. Study Area Boundary Polygon(s) if loaded
+    // 2. Study Area Boundary Polygon(s) if loaded
     if (studyAreaKml && studyAreaKml.polygons.length > 0) {
       studyAreaKml.polygons.forEach((ring, idx) => {
         features.push({
@@ -2438,6 +2389,68 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
         });
       });
     }
+
+    // 3. Stream Centerline (Dere Ekseni)
+    if (centerlineCoords.length >= 2) {
+      features.push({
+        type: "Feature",
+        properties: {
+          layerType: "stream_centerline",
+          name: centerlineFile?.name || 'Dere Ekseni'
+        },
+        geometry: {
+          type: "LineString",
+          coordinates: centerlineCoords.map(([lat, lon]) => [lon, lat])
+        }
+      });
+    }
+
+    // 4. Flow Source Point (Debi Kaynak Noktası)
+    const fallbackSrcCoord = centerlineCoords[0] || sections[0]?.centerCoord;
+    const srcLat = hydrographSourcePoint?.lat ?? fallbackSrcCoord?.[0];
+    const srcLon = hydrographSourcePoint?.lon ?? fallbackSrcCoord?.[1];
+    if (srcLat !== undefined && srcLon !== undefined) {
+      features.push({
+        type: "Feature",
+        properties: {
+          layerType: "flow_source_point",
+          name: hydrographSourcePoint?.label || 'Debi Kaynak Noktası',
+          peakFlowM3s: peakFlow,
+          bedElevationM: sections[0] ? getChannelBedElevation(sections[0]) : null,
+          waterElevationM: simResults[0]?.waterElevation ?? null
+        },
+        geometry: {
+          type: "Point",
+          coordinates: [srcLon, srcLat]
+        }
+      });
+    }
+
+    // 5. Hydraulic Cross Sections (Hidrolik Kesitler)
+    sections.forEach((sec, idx) => {
+      if (!sec.cutLine) return;
+      const res = simResults[idx];
+      features.push({
+        type: "Feature",
+        properties: {
+          layerType: "hydraulic_cross_section",
+          name: `Enkesit Km ${(sec.station / 1000).toFixed(3)}`,
+          stationM: sec.station,
+          waterElevationM: res ? Number(res.waterElevation.toFixed(2)) : null,
+          maxDepthM: res ? Number(res.maxDepth.toFixed(2)) : null,
+          velocityMs: res ? Number(res.velocity.toFixed(2)) : null,
+          froudeNumber: res ? Number(res.froudeNumber.toFixed(3)) : null,
+          isOverbank: res ? res.isOverbank : false
+        },
+        geometry: {
+          type: "LineString",
+          coordinates: [
+            [sec.cutLine[0][1], sec.cutLine[0][0]],
+            [sec.cutLine[1][1], sec.cutLine[1][0]]
+          ]
+        }
+      });
+    });
 
     return {
       type: "FeatureCollection",
@@ -2548,38 +2561,38 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
     URL.revokeObjectURL(url);
   };
 
-  // Build complete 1D Flood KML document string
+  // Build unified Hydrodynamic KML containing strictly the 5 requested layers:
+  // 1) Çalışma Alanı, 2) Dere Ekseni, 3) Debi Kaynak Noktası, 4) Hidrolik Kesitler, 5) RAS Mapper Sonucu
   const buildOneDKmlString = (): string | null => {
-    if (sections.length === 0) return null;
+    const hasRas = Boolean(demFloodOverlay?.floodPolygonParts && demFloodOverlay.floodPolygonParts.length > 0);
+    const hasStudyArea = Boolean(studyAreaKml && studyAreaKml.polygons.length > 0);
+    const hasSourcePt = Boolean(hydrographSourcePoint || centerlineCoords.length > 0 || sections[0]?.centerCoord);
+    if (sections.length === 0 && centerlineCoords.length === 0 && !hasRas && !hasStudyArea && !hasSourcePt) {
+      return null;
+    }
+
+    const escXml = (v: string) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+
     let kmlContent = `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
   <Document>
-    <name>Hidrodinamik Taşkın Yayılım Haritası (Q=${peakFlow} m³/s)</name>
+    <name>Hidrodinamik Taşkın Analizi Haritası (Q=${peakFlow} m³/s)</name>
+    <Style id="studyAreaPoly">
+      <LineStyle><color>ff81b910</color><width>3</width></LineStyle>
+      <PolyStyle><color>3381b910</color><fill>1</fill><outline>1</outline></PolyStyle>
+    </Style>
     <Style id="riverLine">
       <LineStyle><color>ffffaa00</color><width>4</width></LineStyle>
     </Style>
-    <Style id="rasMapperSinglePoly">
-      <LineStyle><color>ffff8402</color><width>2.5</width></LineStyle>
-      <PolyStyle><color>80e9a50e</color><fill>1</fill><outline>1</outline></PolyStyle>
-    </Style>
-    <Style id="floodPolyShallow">
-      <LineStyle><color>ffc78402</color><width>1</width></LineStyle>
-      <PolyStyle><color>80f8bd38</color><fill>1</fill><outline>1</outline></PolyStyle>
-    </Style>
-    <Style id="floodPolyMedium">
-      <LineStyle><color>ffa16903</color><width>1</width></LineStyle>
-      <PolyStyle><color>99c78402</color><fill>1</fill><outline>1</outline></PolyStyle>
-    </Style>
-    <Style id="floodPolyDeep">
-      <LineStyle><color>ff8a3a1e</color><width>1.5</width></LineStyle>
-      <PolyStyle><color>b3a16903</color><fill>1</fill><outline>1</outline></PolyStyle>
-    </Style>
-    <Style id="floodPolyCritical">
-      <LineStyle><color>ff2a170f</color><width>2</width></LineStyle>
-      <PolyStyle><color>cc8a3a1e</color><fill>1</fill><outline>1</outline></PolyStyle>
-    </Style>
-    <Style id="hazardBoundary">
-      <LineStyle><color>ff0000ff</color><width>3</width></LineStyle>
+    <Style id="sourcePointStyle">
+      <IconStyle><color>ff0000ff</color><scale>1.25</scale></IconStyle>
+      <LabelStyle><scale>0.95</scale></LabelStyle>
     </Style>
     <Style id="transectNorm">
       <LineStyle><color>ff00ff00</color><width>2</width></LineStyle>
@@ -2587,151 +2600,20 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
     <Style id="transectFlood">
       <LineStyle><color>ff0055ff</color><width>3</width></LineStyle>
     </Style>
-    <Style id="studyAreaPoly">
-      <LineStyle><color>ff81b910</color><width>3</width></LineStyle>
-      <PolyStyle><color>3381b910</color><fill>1</fill><outline>1</outline></PolyStyle>
+    <Style id="rasMapperSinglePoly">
+      <LineStyle><color>ffff8402</color><width>2.5</width></LineStyle>
+      <PolyStyle><color>80e9a50e</color><fill>1</fill><outline>1</outline></PolyStyle>
     </Style>`;
 
-    // Add Depth-Independent RAS Mapper Single Polygon (if computed)
-    if (demFloodOverlay?.floodPolygonParts && demFloodOverlay.floodPolygonParts.length > 0) {
-      const rasParts = (clipFloodToStudyArea && studyAreaKml && studyAreaKml.polygons.length > 0)
-        ? clipDEMFloodPolygonsToStudyArea(demFloodOverlay.floodPolygonParts, studyAreaKml.polygons)
-        : demFloodOverlay.floodPolygonParts;
-
-      if (rasParts.length > 0) {
-        const rasAreaM2 = (clipFloodToStudyArea && demFloodOverlay.studyAreaPixelFloodM2 !== undefined)
-          ? demFloodOverlay.studyAreaPixelFloodM2
-          : demFloodOverlay.pixelFloodAreaM2;
-        kmlContent += `
-    <Folder>
-      <name>RAS Mapper DEM Taşkın Poligonu (Tek Poligon)</name>
-      <Placemark>
-        <name>RAS Mapper Taşkın Sınırı (Q=${peakFlow} m³/s)</name>
-        <description><![CDATA[Derinlikten Bağımsız DEM Su Yayılım Poligonu | Alan: ${Math.round(rasAreaM2).toLocaleString()} m² (${(rasAreaM2 / 10000).toFixed(2)} ha) | Maks. Piksel Derinliği: ${demFloodOverlay.maxPixelDepth.toFixed(2)} m]]></description>
-        <styleUrl>#rasMapperSinglePoly</styleUrl>${buildRasMapperKMLGeometry(rasParts)}
-      </Placemark>
-    </Folder>`;
-      }
-    }
-
-    // Add Centerline
-    if (centerlineCoords.length > 0) {
-      kmlContent += `
-    <Folder>
-      <name>Nehir Aksı</name>
-      <Placemark>
-        <name>Nehir Merkez Aksı</name>
-        <styleUrl>#riverLine</styleUrl>
-        <LineString>
-          <tessellate>1</tessellate>
-          <coordinates>
-            ${centerlineCoords.map(([lat, lon]) => `${lon},${lat},0`).join(' ')}
-          </coordinates>
-        </LineString>
-      </Placemark>
-    </Folder>`;
-    }
-
-    // Add Inundation Polygons (Su Örtüsü)
-    if (floodMapData && floodMapData.reachPolygons.length > 0) {
-      kmlContent += `
-    <Folder>
-      <name>Hidrodinamik Taşkın Yayılım Alanı (Derinlik Bazlı Su Örtüsü)</name>`;
-      
-      const exportReaches = (clipFloodToStudyArea && studyAreaOverlap)
-        ? studyAreaOverlap.clippedReaches.map(cr => ({ ...cr.source, coords: cr.coords, areaM2: cr.areaM2 }))
-        : floodMapData.reachPolygons;
-
-      exportReaches.forEach((reach) => {
-        let styleId = '#floodPolyShallow';
-        if (reach.avgDepth >= 3.0) styleId = '#floodPolyCritical';
-        else if (reach.avgDepth >= 1.5) styleId = '#floodPolyDeep';
-        else if (reach.avgDepth >= 0.5) styleId = '#floodPolyMedium';
-
-        const desc = `Mesafe: Km ${(reach.stationFrom / 1000).toFixed(3)} - ${(reach.stationTo / 1000).toFixed(3)} | Ort. Su Kotu: ${reach.avgWse.toFixed(2)} m | Ort. Su Derinliği: ${reach.avgDepth.toFixed(2)} m | Yayılım Genişliği: ${reach.avgWidth.toFixed(1)} m | Alan: ${Math.round(reach.areaM2)} m² | Akış Hızı: ${reach.avgVelocity.toFixed(2)} m/s`;
-
-        kmlContent += `
-      <Placemark>
-        <name>Taşkın Dilimi Km ${(reach.stationFrom / 1000).toFixed(3)} - ${(reach.stationTo / 1000).toFixed(3)}</name>
-        <description><![CDATA[${desc}]]></description>
-        <styleUrl>${styleId}</styleUrl>
-        <Polygon>
-          <tessellate>1</tessellate>
-          <outerBoundaryIs>
-            <LinearRing>
-              <coordinates>
-                ${reach.coords.map(([lat, lon]) => `${lon},${lat},${reach.avgWse.toFixed(2)}`).join(' ')} ${reach.coords[0][1]},${reach.coords[0][0]},${reach.avgWse.toFixed(2)}
-              </coordinates>
-            </LinearRing>
-          </outerBoundaryIs>
-        </Polygon>
-      </Placemark>`;
-      });
-
-      kmlContent += `
-    </Folder>
-    <Folder>
-      <name>Taşkın Yayılım Sınırları (Tehlike Hattı)</name>
-      <Placemark>
-        <name>Sol Sahil Taşkın Sınırı</name>
-        <styleUrl>#hazardBoundary</styleUrl>
-        <LineString>
-          <tessellate>1</tessellate>
-          <coordinates>
-            ${floodMapData.leftBankLine.map(([lat, lon]) => `${lon},${lat},0`).join(' ')}
-          </coordinates>
-        </LineString>
-      </Placemark>
-      <Placemark>
-        <name>Sağ Sahil Taşkın Sınırı</name>
-        <styleUrl>#hazardBoundary</styleUrl>
-        <LineString>
-          <tessellate>1</tessellate>
-          <coordinates>
-            ${floodMapData.rightBankLine.map(([lat, lon]) => `${lon},${lat},0`).join(' ')}
-          </coordinates>
-        </LineString>
-      </Placemark>
-    </Folder>`;
-    }
-
-    // Add Transects
-    kmlContent += `
-    <Folder>
-      <name>Hidrolik Enkesitler</name>`;
-    sections.forEach((sec, idx) => {
-      if (!sec.cutLine) return;
-      const res = simResults[idx];
-      const isOver = res ? res.isOverbank : false;
-      const desc = res 
-        ? `İstasyon: ${sec.station}m | Su Kotu: ${res.waterElevation.toFixed(2)}m | Derinlik: ${res.maxDepth.toFixed(2)}m | Hız: ${res.velocity.toFixed(2)}m/s | Froude: ${res.froudeNumber.toFixed(2)}`
-        : `İstasyon: ${sec.station}m`;
-
-      kmlContent += `
-      <Placemark>
-        <name>Enkesit Km ${(sec.station / 1000).toFixed(3)}</name>
-        <description><![CDATA[${desc}]]></description>
-        <styleUrl>${isOver ? '#transectFlood' : '#transectNorm'}</styleUrl>
-        <LineString>
-          <tessellate>1</tessellate>
-          <coordinates>
-            ${sec.cutLine[0][1]},${sec.cutLine[0][0]},0 ${sec.cutLine[1][1]},${sec.cutLine[1][0]},0
-          </coordinates>
-        </LineString>
-      </Placemark>`;
-    });
-    kmlContent += `
-    </Folder>`;
-
-    // Add Study Area Polygon(s) if loaded
+    // 1. Çalışma Alanı
     if (studyAreaKml && studyAreaKml.polygons.length > 0) {
       kmlContent += `
     <Folder>
-      <name>İnceleme Alanı Sınırı (${studyAreaKml.name})</name>`;
+      <name>Çalışma Alanı (${escXml(studyAreaKml.name)})</name>`;
       studyAreaKml.polygons.forEach((ring, rIdx) => {
         kmlContent += `
       <Placemark>
-        <name>İnceleme Alanı #${rIdx + 1} (${studyAreaKml.areaHa.toFixed(2)} ha)</name>
+        <name>Çalışma Alanı #${rIdx + 1} (${studyAreaKml.areaHa.toFixed(2)} ha)</name>
         <styleUrl>#studyAreaPoly</styleUrl>
         <Polygon>
           <tessellate>1</tessellate>
@@ -2747,6 +2629,104 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
       });
       kmlContent += `
     </Folder>`;
+    }
+
+    // 2. Dere Ekseni
+    if (centerlineCoords.length > 0) {
+      kmlContent += `
+    <Folder>
+      <name>Dere Ekseni</name>
+      <Placemark>
+        <name>${escXml(centerlineFile?.name || 'Dere Merkez Ekseni')}</name>
+        <styleUrl>#riverLine</styleUrl>
+        <LineString>
+          <tessellate>1</tessellate>
+          <coordinates>
+            ${centerlineCoords.map(([lat, lon]) => `${lon},${lat},0`).join(' ')}
+          </coordinates>
+        </LineString>
+      </Placemark>
+    </Folder>`;
+    }
+
+    // 3. Debi Kaynak Noktası
+    const fallbackSrcCoord = centerlineCoords[0] || sections[0]?.centerCoord;
+    const srcLat = hydrographSourcePoint?.lat ?? fallbackSrcCoord?.[0];
+    const srcLon = hydrographSourcePoint?.lon ?? fallbackSrcCoord?.[1];
+    if (srcLat !== undefined && srcLon !== undefined) {
+      const srcBedZ = sections[0] ? getChannelBedElevation(sections[0]) : null;
+      const srcWseZ = simResults[0]?.waterElevation ?? null;
+      const srcLabel = hydrographSourcePoint?.label || 'Debi Kaynak Noktası (Menba)';
+      const srcDesc = [
+        `Pik Debi (Q): ${peakFlow} m³/s`,
+        srcBedZ !== null ? `Taban Kotu: ${srcBedZ.toFixed(2)} m` : null,
+        srcWseZ !== null ? `Su Yüzü Kotu: ${srcWseZ.toFixed(2)} m` : null,
+        `Konum: ${srcLat.toFixed(6)}, ${srcLon.toFixed(6)}`
+      ].filter(Boolean).join(' | ');
+      kmlContent += `
+    <Folder>
+      <name>Debi Kaynak Noktası</name>
+      <Placemark>
+        <name>${escXml(srcLabel)}</name>
+        <description><![CDATA[${srcDesc}]]></description>
+        <styleUrl>#sourcePointStyle</styleUrl>
+        <Point>
+          <coordinates>${srcLon.toFixed(7)},${srcLat.toFixed(7)},${srcWseZ !== null ? srcWseZ.toFixed(2) : 0}</coordinates>
+        </Point>
+      </Placemark>
+    </Folder>`;
+    }
+
+    // 4. Hidrolik Kesitler
+    if (sections.length > 0) {
+      kmlContent += `
+    <Folder>
+      <name>Hidrolik Kesitler</name>`;
+      sections.forEach((sec, idx) => {
+        if (!sec.cutLine) return;
+        const res = simResults[idx];
+        const isOver = res ? res.isOverbank : false;
+        const desc = res
+          ? `İstasyon: ${sec.station}m | Su Kotu: ${res.waterElevation.toFixed(2)}m | Derinlik: ${res.maxDepth.toFixed(2)}m | Hız: ${res.velocity.toFixed(2)}m/s | Froude: ${res.froudeNumber.toFixed(2)}`
+          : `İstasyon: ${sec.station}m`;
+
+        kmlContent += `
+      <Placemark>
+        <name>Enkesit Km ${(sec.station / 1000).toFixed(3)}</name>
+        <description><![CDATA[${desc}]]></description>
+        <styleUrl>${isOver ? '#transectFlood' : '#transectNorm'}</styleUrl>
+        <LineString>
+          <tessellate>1</tessellate>
+          <coordinates>
+            ${sec.cutLine[0][1]},${sec.cutLine[0][0]},0 ${sec.cutLine[1][1]},${sec.cutLine[1][0]},0
+          </coordinates>
+        </LineString>
+      </Placemark>`;
+      });
+      kmlContent += `
+    </Folder>`;
+    }
+
+    // 5. RAS Mapper Sonucu (Tek Poligon / Çoklu Adacıklı Poligon)
+    if (demFloodOverlay?.floodPolygonParts && demFloodOverlay.floodPolygonParts.length > 0) {
+      const rasParts = (clipFloodToStudyArea && studyAreaKml && studyAreaKml.polygons.length > 0)
+        ? clipDEMFloodPolygonsToStudyArea(demFloodOverlay.floodPolygonParts, studyAreaKml.polygons)
+        : demFloodOverlay.floodPolygonParts;
+
+      if (rasParts.length > 0) {
+        const rasAreaM2 = (clipFloodToStudyArea && demFloodOverlay.studyAreaPixelFloodM2 !== undefined)
+          ? demFloodOverlay.studyAreaPixelFloodM2
+          : demFloodOverlay.pixelFloodAreaM2;
+        kmlContent += `
+    <Folder>
+      <name>RAS Mapper Taşkın Sonucu</name>
+      <Placemark>
+        <name>RAS Mapper Taşkın Sınırı (Q=${peakFlow} m³/s)</name>
+        <description><![CDATA[DEM Tabanlı Su Yayılım Poligonu | Alan: ${Math.round(rasAreaM2).toLocaleString()} m² (${(rasAreaM2 / 10000).toFixed(2)} ha) | Maks. Piksel Derinliği: ${demFloodOverlay.maxPixelDepth.toFixed(2)} m]]></description>
+        <styleUrl>#rasMapperSinglePoly</styleUrl>${buildRasMapperKMLGeometry(rasParts)}
+      </Placemark>
+    </Folder>`;
+      }
     }
 
     kmlContent += `
@@ -2875,15 +2855,15 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
         floodResultKml: buildOneDKmlString(),
         rasMapperKml: buildOneDRasMapperKmlString(),
         floodGeoJson: buildOneDGeoJsonObject(),
-        totalFloodAreaM2: floodMapData?.totalFloodAreaM2,
-        totalFloodAreaHa: floodMapData?.totalFloodAreaHa,
+        totalFloodAreaM2: demFloodOverlay?.pixelFloodAreaM2 ?? floodMapData?.totalFloodAreaM2,
+        totalFloodAreaHa: demFloodOverlay ? demFloodOverlay.pixelFloodAreaM2 / 10000 : floodMapData?.totalFloodAreaHa,
         totalReachLengthM: floodMapData?.totalLengthM,
         rasMapperAreaM2: demFloodOverlay?.pixelFloodAreaM2,
         maxPixelDepthM: demFloodOverlay?.maxPixelDepth,
-        studyAreaOverlapAreaM2: studyAreaOverlap?.insideFloodAreaM2,
+        studyAreaOverlapAreaM2: demFloodOverlay?.studyAreaPixelFloodM2 ?? studyAreaOverlap?.insideFloodAreaM2,
         studyAreaOverlapPercent:
-          studyAreaKml && studyAreaKml.areaM2 > 0 && studyAreaOverlap
-            ? (studyAreaOverlap.insideFloodAreaM2 / studyAreaKml.areaM2) * 100
+          studyAreaKml && studyAreaKml.areaM2 > 0 && (demFloodOverlay?.studyAreaPixelFloodM2 !== undefined || studyAreaOverlap)
+            ? (((demFloodOverlay?.studyAreaPixelFloodM2 ?? studyAreaOverlap?.insideFloodAreaM2) || 0) / studyAreaKml.areaM2) * 100
             : undefined,
       },
     };
@@ -3908,7 +3888,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                           <div className="flex flex-wrap items-center gap-1 bg-white/95 backdrop-blur-md p-1.5 rounded-xl border border-slate-300 shadow-md pointer-events-auto">
                         <button
                           onClick={() => setShowDemFloodDepthLayer(!showDemFloodDepthLayer)}
-                          className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer ${
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                             showDemFloodDepthLayer
                               ? 'bg-sky-700 text-white shadow-xs'
                               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -3916,33 +3896,33 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                           title="DEM hücre kotundan hesaplanan gerçek su derinliği (RAS Mapper: h = WSE - DEM > 0)"
                         >
                           <span>🗺️</span>
-                          <span>{isComputingDemFlood ? 'DEM Derinlik...' : 'DEM Su Derinliği'}</span>
+                          <span>{isComputingDemFlood ? 'RAS Mapper...' : 'RAS Mapper (DEM)'}</span>
                         </button>
 
                         <button
                           onClick={() => setShowFloodPolygons(!showFloodPolygons)}
-                          className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer ${
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                             showFloodPolygons 
                               ? 'bg-cyan-700 text-white shadow-xs' 
                               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                           }`}
-                          title="Derinlik bazlı taşkın yayılım su kütlesi poligonları"
+                          title="Opsiyonel 1B enkesit trapez poligonu (varsayılan gizli)"
                         >
                           <span>🌊</span>
-                          <span>Taşkın Yüzeyi</span>
+                          <span>1B Poligon (Opsiyonel)</span>
                         </button>
 
                         <button
                           onClick={() => setShowFloodBoundary(!showFloodBoundary)}
-                          className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer ${
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                             showFloodBoundary 
                               ? 'bg-red-600 text-white shadow-xs' 
                               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                           }`}
-                          title="Sol ve sağ taşkın sınır (tehlike) hatları"
+                          title="Opsiyonel 1B sol ve sağ kesit sınır hatları (varsayılan gizli)"
                         >
                           <span>🔴</span>
-                          <span>Taşkın Sınırları</span>
+                          <span>1B Sınır Hattı</span>
                         </button>
 
                         <button
@@ -4552,7 +4532,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                     {/* Floating Inundation Depth Legend in Bottom-Left */}
                     <div className="absolute bottom-3 left-3 z-[1100] bg-white/95 backdrop-blur-md px-3 py-2 rounded-xl text-[11px] text-slate-800 border border-slate-300 shadow-xl space-y-1.5">
                       <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                        Hidrodinamik Taşkın Yayılım Lejandı
+                        RAS Mapper Su Derinliği Lejandı
                       </div>
                       <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
                         <div className="flex items-center gap-1.5">
@@ -4571,10 +4551,12 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                           <span className="w-3 h-3 rounded-xs bg-[#1e3a8a] border border-[#0f172a] inline-block"></span>
                           <span>&gt; 3.0 m (Kritik)</span>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="w-3.5 h-0.5 border-t-2 border-dashed border-red-500 inline-block"></span>
-                          <span className="text-red-700 font-semibold">Taşkın Sınırı</span>
-                        </div>
+                        {showFloodBoundary && (
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-3.5 h-0.5 border-t-2 border-dashed border-red-500 inline-block"></span>
+                            <span className="text-red-700 font-semibold">1B Kesit Sınırı</span>
+                          </div>
+                        )}
                         <div className="flex items-center gap-1.5">
                           <span className="w-3.5 h-0.5 bg-cyan-500 inline-block"></span>
                           <span>Su Genişliği</span>
@@ -4582,15 +4564,15 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                         {studyAreaKml && (
                           <div className="flex items-center gap-1.5 col-span-2">
                             <span className="w-3.5 h-2.5 border-2 border-dashed border-emerald-500 bg-emerald-500/20 inline-block rounded-xs"></span>
-                            <span className="text-emerald-700 font-semibold">İnceleme Alanı ({studyAreaKml.areaHa.toFixed(2)} ha)</span>
+                            <span className="text-emerald-700 font-semibold">Çalışma Alanı ({studyAreaKml.areaHa.toFixed(2)} ha)</span>
                           </div>
                         )}
                       </div>
                     </div>
 
                     {/* Floating Area & Distance Metrics Tag in Bottom-Right */}
-                    {(floodMapData || demFloodOverlay) && (() => {
-                      const usePixelArea = Boolean(showDemFloodDepthLayer && demFloodOverlay);
+                    {(demFloodOverlay || floodMapData) && (() => {
+                      const usePixelArea = Boolean(demFloodOverlay);
                       const areaM2 = usePixelArea && demFloodOverlay
                         ? (clipFloodToStudyArea && demFloodOverlay.studyAreaPixelFloodM2 !== undefined
                             ? demFloodOverlay.studyAreaPixelFloodM2
@@ -4600,11 +4582,11 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                             : (floodMapData?.totalFloodAreaM2 || 0));
                       const title = usePixelArea
                         ? (clipFloodToStudyArea && studyAreaKml
-                            ? 'İnceleme Alanı DEM Islak Piksel Alanı'
-                            : 'DEM Tabanlı Su Yayılım Alanı (RAS Mapper)')
+                            ? 'Çalışma Alanı RAS Mapper Taşkın Alanı'
+                            : 'RAS Mapper Taşkın Yayılım Alanı')
                         : (clipFloodToStudyArea && studyAreaOverlap
-                            ? 'İnceleme Alanı İçi Taşkın'
-                            : 'Toplam Taşkın Alanı');
+                            ? 'Çalışma Alanı İçi Taşkın'
+                            : 'Kesit Zarfı Taşkın Alanı');
 
                       return (
                         <div className="absolute bottom-3 right-3 z-[1100] bg-slate-900/90 backdrop-blur-md px-3 py-2 rounded-xl text-slate-200 border border-slate-700 shadow-xl text-right">
@@ -4640,83 +4622,97 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                   Hidrodinamik Taşkın Analiz Özeti
                 </h3>
 
-                {/* Primary Metrics Grid (Statik simülasyondaki gibi zenginleştirilmiş) */}
+                {/* Primary Metrics Grid */}
                 <div className="grid grid-cols-2 gap-2.5">
-                  <div className="bg-cyan-50/80 border border-cyan-200 p-3 rounded-xl col-span-2">
-                    <p className="text-[10px] font-bold text-cyan-800 uppercase flex items-center justify-between">
-                      <span>{floodMapData && floodMapData.totalOverbankAreaM2 > 0 ? 'Taşkın Yayılım Alanı (Yatak Dışı İhlal)' : 'Toplam Su Yüzeyi Alanı (Kanal İçi)'}</span>
-                      <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
-                        floodMapData && floodMapData.totalOverbankAreaM2 > 0 ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'
-                      }`}>
-                        {floodMapData && floodMapData.totalOverbankAreaM2 > 0 ? '▲ Taşkın Var' : '● Yatak İçi Emniyetli'}
-                      </span>
-                    </p>
-                    <div className="flex items-baseline gap-2 mt-1 font-mono tabular-nums">
-                      <p className="text-lg font-display font-bold text-slate-900">
-                        {floodMapData ? Math.round(floodMapData.totalFloodAreaM2).toLocaleString() : '0'} m²
-                      </p>
-                      <p className="text-xs font-bold text-cyan-700">
-                        ({floodMapData ? floodMapData.totalFloodAreaHa.toFixed(2) : '0.00'} ha)
-                      </p>
-                    </div>
-                    {floodMapData && floodMapData.totalOverbankAreaM2 > 0 && (
-                      <p className="text-[10px] text-slate-600 mt-1 border-t border-cyan-200/60 pt-1 flex justify-between font-mono tabular-nums">
-                        <span>Toplam Islak Yüzey (Kanal dahil):</span>
-                        <strong className="text-slate-800">{Math.round(floodMapData.totalWaterAreaM2).toLocaleString()} m² ({floodMapData.totalWaterAreaHa.toFixed(2)} ha)</strong>
-                      </p>
-                    )}
-                    {demFloodOverlay && (
-                      <p className="text-[10px] text-sky-900 mt-1 border-t border-cyan-200/60 pt-1 flex justify-between font-mono tabular-nums">
-                        <span>DEM Piksel Su Alanı (RAS Mapper):</span>
-                        <strong>{Math.round(demFloodOverlay.pixelFloodAreaM2).toLocaleString()} m² ({demFloodOverlay.pixelFloodAreaHa.toFixed(2)} ha)</strong>
-                      </p>
-                    )}
-                  </div>
+                  {(() => {
+                    const primaryAreaM2 = demFloodOverlay
+                      ? demFloodOverlay.pixelFloodAreaM2
+                      : (floodMapData?.totalFloodAreaM2 ?? 0);
+                    const primaryAreaHa = primaryAreaM2 / 10000;
+                    const hasOverbank = Boolean(floodMapData && floodMapData.totalOverbankAreaM2 > 0);
+                    return (
+                      <div className="bg-cyan-50/80 border border-cyan-200 p-3 rounded-xl col-span-2">
+                        <p className="text-[10px] font-bold text-cyan-800 uppercase flex items-center justify-between">
+                          <span>
+                            {demFloodOverlay
+                              ? 'Taşkın Yayılım Alanı (RAS Mapper)'
+                              : hasOverbank
+                                ? 'Taşkın Yayılım Alanı (Yatak Dışı İhlal)'
+                                : 'Toplam Su Yüzeyi Alanı (Kanal İçi)'}
+                          </span>
+                          <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
+                            hasOverbank ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'
+                          }`}>
+                            {hasOverbank ? '▲ Taşkın Var' : '● Yatak İçi Emniyetli'}
+                          </span>
+                        </p>
+                        <div className="flex items-baseline gap-2 mt-1 font-mono tabular-nums">
+                          <p className="text-lg font-display font-bold text-slate-900">
+                            {Math.round(primaryAreaM2).toLocaleString()} m²
+                          </p>
+                          <p className="text-xs font-bold text-cyan-700">
+                            ({primaryAreaHa.toFixed(2)} ha)
+                          </p>
+                        </div>
+                        {demFloodOverlay ? (
+                          <p className="text-[10px] text-sky-900 mt-1 border-t border-cyan-200/60 pt-1 flex justify-between font-mono tabular-nums">
+                            <span>Maks. Piksel Su Derinliği (DEM):</span>
+                            <strong>{demFloodOverlay.maxPixelDepth.toFixed(2)} m</strong>
+                          </p>
+                        ) : (
+                          floodMapData && floodMapData.totalOverbankAreaM2 > 0 && (
+                            <p className="text-[10px] text-slate-600 mt-1 border-t border-cyan-200/60 pt-1 flex justify-between font-mono tabular-nums">
+                              <span>Toplam Islak Yüzey (Kanal dahil):</span>
+                              <strong className="text-slate-800">{Math.round(floodMapData.totalWaterAreaM2).toLocaleString()} m² ({floodMapData.totalWaterAreaHa.toFixed(2)} ha)</strong>
+                            </p>
+                          )
+                        )}
+                      </div>
+                    );
+                  })()}
 
-                  {/* Study Area (İnceleme Alanı) Overlap Card */}
-                  {studyAreaKml && studyAreaOverlap && (
-                    <div className="bg-emerald-50/85 border border-emerald-300 p-3 rounded-xl col-span-2 space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <p className="text-[10px] font-bold text-emerald-900 uppercase flex items-center gap-1">
-                          <MapPin size={12} className="text-emerald-700" />
-                          <span>İnceleme Alanı Taşkın Analizi</span>
-                        </p>
-                        <span className="text-[9px] px-1.5 py-0.5 rounded-full font-bold bg-emerald-200/80 text-emerald-950 font-mono tabular-nums">
-                          {studyAreaKml.areaM2 > 0
-                            ? `%${Math.min(100, (((demFloodOverlay?.studyAreaPixelFloodM2 ?? studyAreaOverlap.insideFloodAreaM2)) / studyAreaKml.areaM2) * 100).toFixed(1)} Etkilenen`
-                            : '%0.0'}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2 text-[11px]">
-                        <div className="bg-white/90 px-2 py-1.5 rounded-lg border border-emerald-200">
-                          <span className="text-[9px] text-slate-500 block">İnceleme Alanı Toplamı:</span>
-                          <span className="font-bold text-slate-900 font-mono tabular-nums">
-                            {studyAreaKml.areaHa.toFixed(2)} ha
-                          </span>
-                          <span className="text-[9px] text-slate-500 block font-mono tabular-nums">
-                            ({Math.round(studyAreaKml.areaM2).toLocaleString()} m²)
+                  {/* Study Area (Çalışma Alanı) Overlap Card */}
+                  {studyAreaKml && (demFloodOverlay?.studyAreaPixelFloodM2 !== undefined || studyAreaOverlap) && (() => {
+                    const insideAreaM2 = demFloodOverlay?.studyAreaPixelFloodM2 ?? studyAreaOverlap?.insideFloodAreaM2 ?? 0;
+                    const affectedPct = studyAreaKml.areaM2 > 0
+                      ? Math.min(100, (insideAreaM2 / studyAreaKml.areaM2) * 100)
+                      : 0;
+                    return (
+                      <div className="bg-emerald-50/85 border border-emerald-300 p-3 rounded-xl col-span-2 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <p className="text-[10px] font-bold text-emerald-900 uppercase flex items-center gap-1">
+                            <MapPin size={12} className="text-emerald-700" />
+                            <span>Çalışma Alanı Taşkın Analizi</span>
+                          </p>
+                          <span className="text-[9px] px-1.5 py-0.5 rounded-full font-bold bg-emerald-200/80 text-emerald-950 font-mono tabular-nums">
+                            %{affectedPct.toFixed(1)} Etkilenen
                           </span>
                         </div>
-                        <div className="bg-white/90 px-2 py-1.5 rounded-lg border border-emerald-200">
-                          <span className="text-[9px] text-slate-500 block">
-                            {demFloodOverlay?.studyAreaPixelFloodM2 !== undefined ? 'Alan İçi DEM Su Alanı:' : 'Alan İçi Taşkın / Su Yüzeyi:'}
-                          </span>
-                          <span className="font-bold text-emerald-800 font-mono tabular-nums">
-                            {Math.round(demFloodOverlay?.studyAreaPixelFloodM2 ?? studyAreaOverlap.insideFloodAreaM2).toLocaleString()} m²
-                          </span>
-                          <span className="text-[9px] text-emerald-700 block font-mono tabular-nums">
-                            ({((demFloodOverlay?.studyAreaPixelFloodM2 ?? studyAreaOverlap.insideFloodAreaM2) / 10000).toFixed(2)} ha)
-                          </span>
+                        <div className="grid grid-cols-2 gap-2 text-[11px]">
+                          <div className="bg-white/90 px-2 py-1.5 rounded-lg border border-emerald-200">
+                            <span className="text-[9px] text-slate-500 block">Çalışma Alanı Toplamı:</span>
+                            <span className="font-bold text-slate-900 font-mono tabular-nums">
+                              {studyAreaKml.areaHa.toFixed(2)} ha
+                            </span>
+                            <span className="text-[9px] text-slate-500 block font-mono tabular-nums">
+                              ({Math.round(studyAreaKml.areaM2).toLocaleString()} m²)
+                            </span>
+                          </div>
+                          <div className="bg-white/90 px-2 py-1.5 rounded-lg border border-emerald-200">
+                            <span className="text-[9px] text-slate-500 block">
+                              {demFloodOverlay?.studyAreaPixelFloodM2 !== undefined ? 'Alan İçi RAS Mapper Su Alanı:' : 'Alan İçi Su Yüzeyi:'}
+                            </span>
+                            <span className="font-bold text-emerald-800 font-mono tabular-nums">
+                              {Math.round(insideAreaM2).toLocaleString()} m²
+                            </span>
+                            <span className="text-[9px] text-emerald-700 block font-mono tabular-nums">
+                              ({(insideAreaM2 / 10000).toFixed(2)} ha)
+                            </span>
+                          </div>
                         </div>
                       </div>
-                      {studyAreaOverlap.insideOverbankAreaM2 > 0 && (
-                        <p className="text-[10px] text-emerald-900 border-t border-emerald-200/80 pt-1 flex justify-between font-mono tabular-nums">
-                          <span>Alan İçi Geometrik Poligon Alanı:</span>
-                          <strong>{Math.round(studyAreaOverlap.insideWaterAreaM2).toLocaleString()} m²</strong>
-                        </p>
-                      )}
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl">
                     <p className="text-[10px] font-bold text-blue-800 uppercase">Maks. Su Derinliği</p>
@@ -4855,6 +4851,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                   <button
                     onClick={exportToKML}
                     className="w-full py-2.5 px-3 bg-blue-700 hover:bg-blue-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                    title="Çalışma alanı, dere ekseni, debi kaynak noktası, hidrolik kesitler ve RAS Mapper sonucunu tek KML dosyasında indir"
                   >
                     <MapIcon size={15} />
                     Taşkın Yayılım Haritasını KML İndir
