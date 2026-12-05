@@ -730,13 +730,15 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
       return;
     }
 
+    const effectiveCorridor = Math.max(10, Math.min(600, Math.round(searchCorridor || 80)));
+    setBankTopsCorridorWidth(effectiveCorridor);
     setIsDetectingBankTops(true);
     try {
       const targetInput = centerlineFile || centerlineCoords;
       const result = await detectBankTopsFromDEM(
         demFile,
         targetInput,
-        searchCorridor,
+        effectiveCorridor,
         10, // 10m spacing along river
         selectedCRS.def
       );
@@ -5448,12 +5450,300 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                 </div>
               </section>
 
-              {/* 3. ENKESİT ÜRETİMİ & GEOMETRİSİ */}
+              {/* 3. ŞEV ÜSTÜ SEÇİMİ VE PROFİL DÜZENLEME */}
+              <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2.5 shrink-0">
+                <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between">
+                  <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                    <Activity size={14} className="text-cyan-700" />
+                    <span>3. Şev Üstü Seçimi & Profil Düzenleme</span>
+                  </h2>
+                  {demFile && (centerlineFile || centerlineCoords.length > 0) && (
+                    <span className="text-[9px] text-cyan-800 font-bold bg-cyan-100 px-1.5 py-0.2 rounded">
+                      DEM Otomatik Tespiti Destekleniyor
+                    </span>
+                  )}
+                </div>
+
+                {/* 1. DEM ile Otomatik Tespit Sonucu Kartı */}
+                {bankTopsResult ? (() => {
+                  const activeHalfM = bankTopsResult.halfCorridorM ?? Math.round(bankTopsCorridorWidth / 2);
+                  const selectedHalfM = Math.max(5, Math.min(300, Math.round(bankTopsCorridorWidth / 2)));
+                  const hasWidthChanged = selectedHalfM !== activeHalfM;
+                  const presetValues = [20, 30, 40, 50, 60, 80, 100, 120, 160, 200, 300];
+                  const isPreset = presetValues.includes(bankTopsCorridorWidth);
+
+                  return (
+                    <div className="bg-emerald-50/80 border border-emerald-300/80 p-2.5 rounded-xl space-y-2 shadow-2xs">
+                      <div className="flex items-center justify-between gap-2 border-b border-emerald-200/60 pb-1.5">
+                        <div className="flex items-center gap-1.5 overflow-hidden">
+                          <div className="p-1 bg-emerald-600 text-white rounded-md shrink-0">
+                            <Sparkles size={11} />
+                          </div>
+                          <div className="overflow-hidden">
+                            <span className="font-bold text-slate-900 text-xs truncate block">
+                              DEM Otomatik Şev Üstü Tespiti
+                            </span>
+                            <span className="text-[9px] text-emerald-800 font-medium truncate block font-mono tabular-nums">
+                              {bankTopsResult.pointsSampled} kesit · ±{activeHalfM}m tarama koridoru
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={handleDownloadBankTopsKML}
+                            className="px-2 py-0.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-md text-[9px] font-bold cursor-pointer transition-colors shadow-2xs flex items-center gap-1"
+                            title="Tespit edilen şev üstü çizgilerini KML olarak indir"
+                          >
+                            <Download size={10} />
+                            <span>KML İndir</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* İstatistik Göstergeleri */}
+                      <div className="grid grid-cols-2 gap-1.5 text-center py-0.5">
+                        <div className="bg-white p-1.5 rounded-lg border border-blue-200">
+                          <span className="text-slate-500 block text-[9px] font-medium">Ort. Toplam Kanal Genişliği</span>
+                          <span className="font-bold text-blue-900 text-xs font-mono tabular-nums">
+                            {bankTopsResult.avgChannelWidth} m
+                          </span>
+                          <span className="text-[8px] text-slate-400 block font-mono tabular-nums">
+                            (Min: {bankTopsResult.minChannelWidth}m - Maks: {bankTopsResult.maxChannelWidth}m)
+                          </span>
+                        </div>
+
+                        <div className="bg-white p-1.5 rounded-lg border border-orange-200">
+                          <span className="text-orange-700 block text-[9px] font-medium">Ort. Taşma Genişliği</span>
+                          <span className="font-bold text-orange-900 text-xs font-mono tabular-nums">
+                            {bankTopsResult.avgBankfullWidth ?? bankTopsResult.avgChannelWidth} m
+                          </span>
+                          <span className="text-[8px] text-orange-600/80 block font-medium">
+                            (Alt Şev Kotu Bazlı)
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Sol ve Sağ Sahil Nokta Bilgisi */}
+                      <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                        <div className="flex items-center justify-between bg-white px-2 py-1 rounded-lg border border-emerald-200">
+                          <span className="font-bold text-emerald-800">🌿 Sol Şev Üstü</span>
+                          <span className="font-bold text-emerald-700 font-mono tabular-nums">{leftBankCoords.length} nokta</span>
+                        </div>
+                        <div className="flex items-center justify-between bg-white px-2 py-1 rounded-lg border border-amber-200">
+                          <span className="font-bold text-amber-800">🌾 Sağ Şev Üstü</span>
+                          <span className="font-bold text-amber-700 font-mono tabular-nums">{rightBankCoords.length} nokta</span>
+                        </div>
+                      </div>
+
+                      {/* Tarama Genişliği Güncelleme Çubuğu (Örn: 15m -> 40m anında değiştir & tara) */}
+                      <div className="bg-white/90 border border-emerald-200 rounded-lg p-2 space-y-1.5">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[10px] font-bold text-slate-700 whitespace-nowrap">
+                            Tarama Koridoru:
+                          </span>
+                          <div className="flex items-center gap-1 flex-1 min-w-0 justify-end">
+                            <select
+                              value={isPreset ? bankTopsCorridorWidth : 'custom'}
+                              onChange={(e) => {
+                                if (e.target.value === 'custom') return;
+                                const nextCorridor = Number(e.target.value);
+                                setBankTopsCorridorWidth(nextCorridor);
+                                handleDetectBankTops(nextCorridor);
+                              }}
+                              disabled={isDetectingBankTops}
+                              className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[10px] font-bold text-slate-800 min-w-0 max-w-[140px] cursor-pointer"
+                              title="Hazır tarama yarı genişliği seçildiğinde şev tespiti otomatik güncellenir"
+                            >
+                              <option value={20}>±10m (Çok Dar)</option>
+                              <option value={30}>±15m (Dar Yatak)</option>
+                              <option value={40}>±20m (Küçük Yatak)</option>
+                              <option value={50}>±25m (Dar Vadi)</option>
+                              <option value={60}>±30m (Orta Yatak)</option>
+                              <option value={80}>±40m (Standart)</option>
+                              <option value={100}>±50m (Geniş Yatak)</option>
+                              <option value={120}>±60m (Geniş Vadi)</option>
+                              <option value={160}>±80m (Taşkın Ovası)</option>
+                              <option value={200}>±100m (Geniş Ova)</option>
+                              <option value={300}>±150m (Çok Geniş)</option>
+                              {!isPreset && <option value="custom">±{selectedHalfM}m (Özel)</option>}
+                            </select>
+
+                            <div className="flex items-center bg-slate-50 border border-slate-300 rounded px-1 py-0.5 shrink-0" title="Özel yarı genişlik değeri (± metre)">
+                              <span className="text-[9px] text-slate-500 font-bold mr-0.5">±</span>
+                              <input
+                                type="number"
+                                min={5}
+                                max={300}
+                                step={5}
+                                value={selectedHalfM}
+                                onChange={(e) => {
+                                  const half = Math.max(5, Math.min(300, Number(e.target.value) || 5));
+                                  setBankTopsCorridorWidth(half * 2);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    handleDetectBankTops(bankTopsCorridorWidth);
+                                  }
+                                }}
+                                className="w-10 bg-transparent text-[10px] font-bold text-slate-900 font-mono tabular-nums text-center focus:outline-none"
+                              />
+                              <span className="text-[9px] text-slate-500 font-bold ml-0.5">m</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-200/70">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={handleSwapBankLines}
+                              className="text-[10px] text-slate-700 hover:text-slate-900 font-bold bg-slate-50 hover:bg-slate-100 px-2 py-1 rounded-lg border border-slate-200 flex items-center gap-1 cursor-pointer transition-all whitespace-nowrap"
+                              title="Sol ve sağ kıyı atamalarını yer değiştir"
+                            >
+                              <ArrowUpDown size={10} />
+                              <span>Sol ⇄ Sağ</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBankTopsResult(null);
+                                setLeftBankCoords([]);
+                                setRightBankCoords([]);
+                                setBankCoords([]);
+                                setBanksFile(null);
+                                setBankLinesInfo(null);
+                              }}
+                              className="text-[10px] text-slate-600 hover:text-red-700 font-bold bg-slate-50 hover:bg-red-50 px-2 py-1 rounded-lg border border-slate-200 hover:border-red-200 flex items-center gap-1 cursor-pointer transition-all whitespace-nowrap"
+                              title="Otomatik şev tespitini temizle ve başa dön"
+                            >
+                              <Trash2 size={10} />
+                              <span>Temizle</span>
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDetectBankTops(bankTopsCorridorWidth)}
+                            disabled={isDetectingBankTops}
+                            className={`text-[10px] font-bold px-2.5 py-1 rounded-lg border flex items-center gap-1 cursor-pointer transition-all whitespace-nowrap shrink-0 ${
+                              hasWidthChanged
+                                ? 'bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-800 shadow-xs'
+                                : 'bg-emerald-100 hover:bg-emerald-200 text-emerald-950 border-emerald-300'
+                            }`}
+                          >
+                            <RefreshCw size={10} className={isDetectingBankTops ? 'animate-spin' : ''} />
+                            <span>
+                              {isDetectingBankTops
+                                ? 'Taranıyor...'
+                                : hasWidthChanged
+                                  ? `±${selectedHalfM}m Güncelle`
+                                  : 'Yeniden Tara'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })() : (
+                  <div className="space-y-1.5">
+                    {demFile && (centerlineFile || centerlineCoords.length > 0) ? (() => {
+                      const selectedHalfM = Math.max(5, Math.min(300, Math.round(bankTopsCorridorWidth / 2)));
+                      const presetValues = [20, 30, 40, 50, 60, 80, 100, 120, 160, 200, 300];
+                      const isPreset = presetValues.includes(bankTopsCorridorWidth);
+                      return (
+                        <div className="bg-gradient-to-br from-emerald-50 to-cyan-50 border border-emerald-200/90 rounded-xl p-2.5 space-y-2 shadow-2xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
+                                <Sparkles size={13} className="text-emerald-600" />
+                                Otomatik Dere Şev Üstü Tespiti
+                              </span>
+                              <p className="text-[10px] text-slate-600 leading-tight">
+                                DEM eğrilik ve yatak profili analiziyle dere sol ve sağ şev üstü kırıklarını (bank tops) otomatik tespit eder.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-emerald-200/50">
+                            <div className="flex items-center gap-1 text-[10px] text-slate-600">
+                              <span className="text-[9px] font-bold">Tarama:</span>
+                              <select
+                                value={isPreset ? bankTopsCorridorWidth : 'custom'}
+                                onChange={(e) => {
+                                  if (e.target.value !== 'custom') {
+                                    setBankTopsCorridorWidth(Number(e.target.value));
+                                  }
+                                }}
+                                className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[10px] font-bold text-slate-800 max-w-[130px]"
+                              >
+                                <option value={20}>±10m (Çok Dar)</option>
+                                <option value={30}>±15m (Dar Yatak)</option>
+                                <option value={40}>±20m (Küçük Yatak)</option>
+                                <option value={50}>±25m (Dar Vadi)</option>
+                                <option value={60}>±30m (Orta Yatak)</option>
+                                <option value={80}>±40m (Standart)</option>
+                                <option value={100}>±50m (Geniş Yatak)</option>
+                                <option value={120}>±60m (Geniş Vadi)</option>
+                                <option value={160}>±80m (Taşkın Ovası)</option>
+                                <option value={200}>±100m (Geniş Ova)</option>
+                                <option value={300}>±150m (Çok Geniş)</option>
+                                {!isPreset && <option value="custom">±{selectedHalfM}m (Özel)</option>}
+                              </select>
+
+                              <div className="flex items-center bg-white border border-slate-300 rounded px-1 py-0.5">
+                                <span className="text-[9px] text-slate-500 font-bold mr-0.5">±</span>
+                                <input
+                                  type="number"
+                                  min={5}
+                                  max={300}
+                                  step={5}
+                                  value={selectedHalfM}
+                                  onChange={(e) => {
+                                    const half = Math.max(5, Math.min(300, Number(e.target.value) || 5));
+                                    setBankTopsCorridorWidth(half * 2);
+                                  }}
+                                  className="w-9 bg-transparent text-[10px] font-bold text-slate-900 font-mono tabular-nums text-center focus:outline-none"
+                                />
+                                <span className="text-[9px] text-slate-500 font-bold ml-0.5">m</span>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDetectBankTops(bankTopsCorridorWidth)}
+                              disabled={isDetectingBankTops}
+                              className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg font-bold text-[10px] cursor-pointer shadow-sm transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                            >
+                              <Wand2 size={12} className={isDetectingBankTops ? 'animate-spin' : ''} />
+                              <span>{isDetectingBankTops ? 'Şev Üstü Taranıyor...' : 'Şev Üstlerini Tespit Et'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })() : null}
+
+                    <label className="flex items-center justify-between gap-2 p-2 border border-dashed border-slate-300 rounded-xl hover:bg-slate-100 transition-all cursor-pointer bg-slate-50 group">
+                      <div className="flex items-center gap-2 overflow-hidden">
+                        <div className="p-1 bg-amber-100 text-amber-800 rounded-lg group-hover:scale-105 transition-transform shrink-0">
+                          <Activity size={14} />
+                        </div>
+                        <span className="font-bold text-xs text-slate-800 truncate">Kıyı Çizgileri KML Yükle (Opsiyonel)</span>
+                      </div>
+                      <span className="px-2 py-0.5 bg-amber-700 text-white rounded-lg text-[10px] font-bold shrink-0 shadow-sm">
+                        Gözat
+                      </span>
+                      <input type="file" accept=".kml" onChange={handleBanksUpload} className="hidden" />
+                    </label>
+                  </div>
+                )}
+              </section>
+
+              {/* 4. ENKESİT ÜRETİMİ & GEOMETRİSİ */}
               <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2.5 shrink-0">
                 <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between">
                   <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
                     <Ruler size={14} className="text-cyan-700" />
-                    <span>3. Enkesit Üretimi & Geometrisi</span>
+                    <span>4. Enkesit Üretimi & Geometrisi</span>
                   </h2>
                   {sections.length > 0 && (
                     <span className="text-[9px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-full border border-emerald-300">
@@ -5788,170 +6078,6 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                     </div>
                   )}
                 </div>
-              </section>
-
-              {/* 4. ŞEV ÜSTÜ SEÇİMİ VE PROFİL DÜZENLEME */}
-              <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2.5 shrink-0">
-                <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between">
-                  <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
-                    <Activity size={14} className="text-cyan-700" />
-                    <span>4. Şev Üstü Seçimi & Profil Düzenleme</span>
-                  </h2>
-                  {demFile && (centerlineFile || centerlineCoords.length > 0) && (
-                    <span className="text-[9px] text-cyan-800 font-bold bg-cyan-100 px-1.5 py-0.2 rounded">
-                      DEM Otomatik Tespiti Destekleniyor
-                    </span>
-                  )}
-                </div>
-
-                {/* 1. DEM ile Otomatik Tespit Sonucu Kartı */}
-                {bankTopsResult ? (
-                  <div className="bg-emerald-50/80 border border-emerald-300/80 p-2.5 rounded-xl space-y-2 shadow-2xs">
-                    <div className="flex items-center justify-between gap-2 border-b border-emerald-200/60 pb-1.5">
-                      <div className="flex items-center gap-1.5 overflow-hidden">
-                        <div className="p-1 bg-emerald-600 text-white rounded-md shrink-0">
-                          <Sparkles size={11} />
-                        </div>
-                        <div className="overflow-hidden">
-                          <span className="font-bold text-slate-900 text-xs truncate block">
-                            DEM Otomatik Şev Üstü Tespiti
-                          </span>
-                          <span className="text-[9px] text-emerald-800 font-medium truncate block">
-                            {bankTopsResult.pointsSampled} kesitte şev kırığı analiz edildi
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={handleDownloadBankTopsKML}
-                          className="px-2 py-0.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-md text-[9px] font-bold cursor-pointer transition-colors shadow-2xs flex items-center gap-1"
-                          title="Tespit edilen şev üstü çizgilerini KML olarak indir"
-                        >
-                          <Download size={10} />
-                          <span>KML İndir</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* İstatistik Göstergeleri */}
-                    <div className="grid grid-cols-2 gap-1.5 text-center py-0.5">
-                      <div className="bg-white p-1.5 rounded-lg border border-blue-200">
-                        <span className="text-slate-500 block text-[9px] font-medium">Ort. Toplam Kanal Genişliği</span>
-                        <span className="font-bold text-blue-900 text-xs">
-                          {bankTopsResult.avgChannelWidth} m
-                        </span>
-                        <span className="text-[8px] text-slate-400 block">
-                          (Min: {bankTopsResult.minChannelWidth}m - Maks: {bankTopsResult.maxChannelWidth}m)
-                        </span>
-                      </div>
-
-                      <div className="bg-white p-1.5 rounded-lg border border-orange-200">
-                        <span className="text-orange-700 block text-[9px] font-medium">Ort. Taşma Genişliği</span>
-                        <span className="font-bold text-orange-900 text-xs">
-                          {bankTopsResult.avgBankfullWidth ?? bankTopsResult.avgChannelWidth} m
-                        </span>
-                        <span className="text-[8px] text-orange-600/80 block font-medium">
-                          (Alt Şev Kotu Bazlı)
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Sol ve Sağ Sahil Nokta Bilgisi */}
-                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                      <div className="flex items-center justify-between bg-white px-2 py-1 rounded-lg border border-emerald-200">
-                        <span className="font-bold text-emerald-800">🌿 Sol Şev Üstü</span>
-                        <span className="font-bold text-emerald-700">{leftBankCoords.length} nokta</span>
-                      </div>
-                      <div className="flex items-center justify-between bg-white px-2 py-1 rounded-lg border border-amber-200">
-                        <span className="font-bold text-amber-800">🌾 Sağ Şev Üstü</span>
-                        <span className="font-bold text-amber-700">{rightBankCoords.length} nokta</span>
-                      </div>
-                    </div>
-
-                    {/* Alt Aksiyon Butonları */}
-                    <div className="flex items-center justify-between pt-1 border-t border-emerald-200/60 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleSwapBankLines}
-                        className="text-[10px] text-slate-700 hover:text-slate-900 font-bold bg-white hover:bg-slate-50 px-2 py-1 rounded-lg border border-slate-200 flex items-center gap-1 cursor-pointer transition-all shadow-2xs"
-                        title="Sol ve sağ kıyı atamalarını yer değiştir"
-                      >
-                        <ArrowUpDown size={10} />
-                        <span>Sol ⇄ Sağ Değiştir</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDetectBankTops(bankTopsCorridorWidth)}
-                        disabled={isDetectingBankTops}
-                        className="text-[10px] text-emerald-900 hover:text-emerald-950 font-bold bg-emerald-200/60 hover:bg-emerald-200 px-2 py-1 rounded-lg border border-emerald-300 flex items-center gap-1 cursor-pointer transition-all"
-                      >
-                        <RefreshCw size={10} className={isDetectingBankTops ? 'animate-spin' : ''} />
-                        <span>{isDetectingBankTops ? 'Taranıyor...' : 'Yeniden Tara'}</span>
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {demFile && (centerlineFile || centerlineCoords.length > 0) ? (
-                      <div className="bg-gradient-to-br from-emerald-50 to-cyan-50 border border-emerald-200/90 rounded-xl p-2.5 space-y-2 shadow-2xs">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="space-y-0.5">
-                            <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-                              <Sparkles size={13} className="text-emerald-600" />
-                              Otomatik Dere Şev Üstü Tespiti
-                            </span>
-                            <p className="text-[10px] text-slate-600 leading-tight">
-                              DEM eğrilik ve yatak profili analiziyle dere sol ve sağ şev üstü kırıklarını (bank tops) otomatik tespit eder.
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-emerald-200/50">
-                          <div className="flex items-center gap-1.5 text-[10px] text-slate-600">
-                            <span className="text-[9px]">Tarama:</span>
-                            <select
-                              value={bankTopsCorridorWidth}
-                              onChange={(e) => setBankTopsCorridorWidth(Number(e.target.value))}
-                              className="bg-white border border-slate-300 rounded px-1.5 py-0.5 text-[10px] font-bold text-slate-800"
-                            >
-                              <option value={20}>±10m (Çok Dar Hendek/Kanal)</option>
-                              <option value={30}>±15m (Dar Dere Yatağı)</option>
-                              <option value={40}>±20m (Küçük Yatak)</option>
-                              <option value={50}>±25m (Dar Vadi)</option>
-                              <option value={80}>±40m (Standart Yatak)</option>
-                              <option value={120}>±60m (Geniş Vadi)</option>
-                              <option value={200}>±100m (Geniş Taşkın Ovası)</option>
-                            </select>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => handleDetectBankTops(bankTopsCorridorWidth)}
-                            disabled={isDetectingBankTops}
-                            className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg font-bold text-[10px] cursor-pointer shadow-sm transition-all flex items-center gap-1.5 shrink-0"
-                          >
-                            <Wand2 size={12} className={isDetectingBankTops ? 'animate-spin' : ''} />
-                            <span>{isDetectingBankTops ? 'Şev Üstü Taranıyor...' : 'Şev Üstlerini Tespit Et'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    ) : null}
-
-                    <label className="flex items-center justify-between gap-2 p-2 border border-dashed border-slate-300 rounded-xl hover:bg-slate-100 transition-all cursor-pointer bg-slate-50 group">
-                      <div className="flex items-center gap-2 overflow-hidden">
-                        <div className="p-1 bg-amber-100 text-amber-800 rounded-lg group-hover:scale-105 transition-transform shrink-0">
-                          <Activity size={14} />
-                        </div>
-                        <span className="font-bold text-xs text-slate-800 truncate">Kıyı Çizgileri KML Yükle (Opsiyonel)</span>
-                      </div>
-                      <span className="px-2 py-0.5 bg-amber-700 text-white rounded-lg text-[10px] font-bold shrink-0 shadow-sm">
-                        Gözat
-                      </span>
-                      <input type="file" accept=".kml" onChange={handleBanksUpload} className="hidden" />
-                    </label>
-                  </div>
-                )}
               </section>
 
               {/* 5. PÜRÜZLÜLÜK SEÇİMİ (MANNING n) */}

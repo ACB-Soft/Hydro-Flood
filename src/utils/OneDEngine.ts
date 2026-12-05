@@ -1578,6 +1578,8 @@ export interface BankTopsDetectionResult {
   maxBankfullWidth?: number;            // Maximum bankfull width in meters
   avgBankHeight: number;                // Average bank height above bed in meters
   pointsSampled: number;
+  corridorWidthM?: number;
+  halfCorridorM?: number;
   method: string;
 }
 
@@ -2094,6 +2096,8 @@ export async function detectBankTopsFromDEM(
     maxBankfullWidth: Number(maxBankfull.toFixed(2)),
     avgBankHeight: Number(avgHeight.toFixed(2)),
     pointsSampled: rawLeftPoints.length,
+    corridorWidthM: Math.round(halfCorridor * 2),
+    halfCorridorM: Math.round(halfCorridor),
     method: `DEM şev eğimi ve bükeylik (curvature) analizi (±${halfCorridor}m koridor) ile otomatik tespit edildi.`
   };
 }
