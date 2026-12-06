@@ -2921,15 +2921,16 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                 className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <FileArchive size={13} />
-                <span>ZIP Paketi İndir</span>
+                <span>ZIP Arşivi İndir</span>
               </button>
 
               <button
                 onClick={exportToKML}
+                title="Çalışma alanı, dere ekseni, debi kaynak noktası, hidrolik kesitler ve RAS Mapper sonucunu tek birleştirilmiş KML dosyasında indir"
                 className="px-3 py-1.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Download size={13} />
-                <span>KML İndir</span>
+                <span>Birleştirilmiş KML İndir</span>
               </button>
             </div>
           </div>
@@ -4847,16 +4848,16 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                     className="w-full py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                   >
                     <FileArchive size={15} />
-                    Proje Çıktı Paketi (ZIP Şablonu)
+                    ZIP Arşivi İndir (Proje Paketi)
                   </button>
 
                   <button
                     onClick={exportToKML}
                     className="w-full py-2.5 px-3 bg-blue-700 hover:bg-blue-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
-                    title="Çalışma alanı, dere ekseni, debi kaynak noktası, hidrolik kesitler ve RAS Mapper sonucunu tek KML dosyasında indir"
+                    title="Çalışma alanı, dere ekseni, debi kaynak noktası, hidrolik kesitler ve RAS Mapper sonucunu tek birleştirilmiş KML dosyasında indir"
                   >
                     <MapIcon size={15} />
-                    Taşkın Yayılım Haritasını KML İndir
+                    Birleştirilmiş KML İndir (Tüm Katmanlar)
                   </button>
 
                   {demFloodOverlay?.floodPolygonParts && demFloodOverlay.floodPolygonParts.length > 0 && (
@@ -6908,18 +6909,6 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                           <span>3B Arazi</span>
                         </button>
                       </div>
-                    )}
-
-                    {(demFile || centerlineCoords.length > 0 || studyAreaKml || sections.length > 0) && (
-                      <button
-                        type="button"
-                        onClick={handleOpenOneDZipModal}
-                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 shadow-sm transition-all cursor-pointer whitespace-nowrap shrink-0"
-                        title="Proje çıktılarını ZIP paketi olarak dışarı aktar"
-                      >
-                        <FileArchive size={13} className="text-cyan-700" />
-                        <span>ZIP Paketi</span>
-                      </button>
                     )}
 
                     {(rightPanelTab !== 'map' || mapDimension === '2d') && (

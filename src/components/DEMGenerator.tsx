@@ -3,7 +3,7 @@ import {
   Layers, Play, Download, AlertTriangle, 
   RefreshCw, Eye, EyeOff, Grid, Mountain, FileText,
   Upload, FileCode, Sliders, ZoomIn, RotateCcw, ArrowRight,
-  Droplets, Trash2, X, CheckCircle2, AlertCircle, Plus, FileArchive
+  Droplets, Trash2, X, CheckCircle2, AlertCircle, Plus
 } from 'lucide-react';
 import { 
   extractPointsWithStatsFromCAD,
@@ -30,8 +30,6 @@ import {
   updateCachedCADSheetVisibility,
 } from '../utils/workspaceCache';
 import CADDiagnosticCard from './CADDiagnosticCard';
-import ExportTemplateModal from './ExportTemplateModal';
-import { ExportProjectSnapshot } from '../utils/projectExportTypes';
 
 export interface CADLayer {
   name: string;
@@ -179,8 +177,6 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [demResult, setDemResult] = useState<DEMResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [isZipModalOpen, setIsZipModalOpen] = useState<boolean>(false);
-  const [zipSnapshot, setZipSnapshot] = useState<ExportProjectSnapshot | null>(null);
 
   // Canvas Viewport Transforms
   const demCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -1243,50 +1239,6 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                     <Eye size={13} />
                     <span>PNG Görseli</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!demResult) return;
-                      const matchedCrs = CRS_LIST.find((c) => c.code === crs);
-                      const baseName =
-                        dxfFileName?.replace(/\.(dgn|dxf|dwg)$/i, '') ||
-                        `DEM_${demResult.cellSize}m`;
-                      setZipSnapshot({
-                        moduleType: 'dem-generator',
-                        moduleTitle: 'Sayısal Yükseklik Modeli (DEM) Üretici',
-                        defaultProjectName: baseName,
-                        crsCode: crs === 'NONE' ? 'Yerel' : crs,
-                        crsName: matchedCrs?.name || 'Yerel Koordinat',
-                        exportedAtIso: new Date().toISOString(),
-                        centerlineCoords: [],
-                        studyAreaPolygons: [],
-                        dem: {
-                          fileName: `${baseName}.tif`,
-                          gridInput: {
-                            cols: demResult.cols,
-                            rows: demResult.rows,
-                            cellSize: demResult.cellSize,
-                            minX: demResult.minX,
-                            minY: demResult.minY,
-                            grid: demResult.grid,
-                          },
-                          minZ: demResult.minZ,
-                          maxZ: demResult.maxZ,
-                          meanZ: demResult.meanZ,
-                          pointCount: demResult.pointCount,
-                          triangleCount: demResult.triangleCount,
-                          previewCanvas: demCanvasRef.current,
-                        },
-                        roughness: { mode: 'none', sectionRows: [] },
-                      });
-                      setIsZipModalOpen(true);
-                    }}
-                    className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <FileArchive size={13} />
-                    <span>ZIP Paketi İndir</span>
-                  </button>
                 </div>
 
                 {onTransferToSimulation && (
@@ -1326,12 +1278,6 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
         </div>
 
       </div>
-
-      <ExportTemplateModal
-        isOpen={isZipModalOpen}
-        onClose={() => setIsZipModalOpen(false)}
-        snapshot={zipSnapshot}
-      />
     </div>
   );
 };

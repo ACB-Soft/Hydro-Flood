@@ -1462,6 +1462,13 @@ export default function App() {
       </PolyStyle>
     </Style>
 
+    <Style id="river_line_style">
+      <LineStyle>
+        <color>ffffaa00</color>
+        <width>3.5</width>
+      </LineStyle>
+    </Style>
+
     <Style id="risk_area_style">
       <PolyStyle>
         <color>990000ff</color> <!-- %60 Opaklıkta Kırmızı -->
@@ -1658,6 +1665,21 @@ ${polyStrList.length > 1 ? `      <MultiGeometry>\n${polyStrList.join('\n')}\n  
           ${wgs84Bounds[0][1]},${wgs84Bounds[0][0]},0
         </coordinates></LinearRing></outerBoundaryIs>
       </Polygon>
+    </Placemark>\n`;
+    }
+
+    // 1B. Dere Ekseni Layer
+    if (riverKml && riverKml.coords && riverKml.coords.length >= 2) {
+      kml += `    <Placemark>
+      <name>Dere Ekseni (${riverKml.name || 'Dere Hattı'})</name>
+      <description>Yüklenen veya Çizilen Dere Ekseni</description>
+      <styleUrl>#river_line_style</styleUrl>
+      <LineString>
+        <tessellate>1</tessellate>
+        <coordinates>
+          ${riverKml.coords.map(([lat, lon]: [number, number]) => `${lon},${lat},0`).join(' ')}
+        </coordinates>
+      </LineString>
     </Placemark>\n`;
     }
 

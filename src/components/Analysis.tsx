@@ -296,9 +296,19 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
                   className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <FileArchive size={14} />
-                  <span>ZIP Paketi İndir</span>
+                  <span>ZIP Arşivi İndir</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={exportToKml}
+                title="Çalışma alanı, dere ekseni, kaynak noktası, riskli alan ve taşkın sınırlarını tek birleştirilmiş KML dosyasında indir"
+                className="px-3 py-1.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download size={14} />
+                <span>Birleştirilmiş KML İndir</span>
+              </button>
 
               <button 
                 onClick={() => {
@@ -681,16 +691,17 @@ const Analysis: React.FC<AnalysisProps> = (props) => {
                       className="w-full py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                     >
                       <FileArchive size={16} />
-                      Proje Çıktı Paketi (ZIP Şablonu)
+                      ZIP Arşivi İndir (Proje Paketi)
                     </button>
                   )}
 
                   <button 
                     onClick={exportToKml}
+                    title="Çalışma alanı, dere ekseni, kaynak noktası, riskli alan ve taşkın sınırlarını tek birleştirilmiş KML dosyasında indir"
                     className="w-full py-2.5 px-3 bg-blue-700 hover:bg-blue-800 text-white rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                   >
                     <MapIcon size={16} />
-                    Taşkın Sınırlarını KML İndir
+                    Birleştirilmiş KML İndir (Tüm Katmanlar)
                   </button>
 
                   <button 

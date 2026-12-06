@@ -59,7 +59,7 @@ const FOLDER_GROUPS: FolderGroupDef[] = [
       { id: 'kml_cross_sections', label: 'Hidrolik Kesitler KML', fileHint: 'hidrolik_kesitler.kml' },
       {
         id: 'kml_flood_result',
-        label: 'RAS Mapper Taşkın Sonucu KML ve GeoJSON',
+        label: 'Birleştirilmiş Taşkın Sonucu KML ve GeoJSON',
         fileHint: 'taskin_sonucu.kml · ras_mapper_sonucu.kml · taskin_sinirlari.geojson',
       },
       { id: 'kml_structures', label: 'Sanat Yapıları Konum ve Detay KML', fileHint: 'sanat_yapilari.kml' },
