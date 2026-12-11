@@ -2137,7 +2137,7 @@ ${floodPolygons.join('\n')}
       )}
 
       <main className={`flex-1 w-full max-w-[1920px] mx-auto px-2 sm:px-4 lg:px-6 flex flex-col min-h-0 ${
-        (activeTab === 'dxf-analysis' || activeTab === 'dem-generator' || activeTab === 'static-analysis') ? 'py-1 sm:py-2 overflow-hidden' : 'py-6 overflow-y-auto'
+        (activeTab === 'dxf-analysis' || activeTab === 'dem-generator' || activeTab === 'static-analysis' || activeTab === 'hydrodynamic-analysis') ? 'py-1 sm:py-2 overflow-hidden' : 'py-6 overflow-y-auto'
       }`}>
         <AnimatePresence mode="wait">
           {activeTab === 'dashboard' && (

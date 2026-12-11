@@ -2937,8 +2937,8 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
 
           {/* Main Results Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 h-full min-h-0 flex-1">
-            {/* LEFT / CENTER VISUALIZATION PANEL (col-span-8) */}
-            <div className="lg:col-span-8 flex flex-col gap-2.5 h-full min-h-0">
+            {/* LEFT / CENTER VISUALIZATION PANEL (col-span-9) */}
+            <div className="lg:col-span-9 flex flex-col gap-2.5 h-full min-h-0">
               <div className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm flex-1 flex flex-col min-h-0 relative overflow-hidden">
                 {/* Result Sub-tabs Header */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 shrink-0">
@@ -4617,8 +4617,8 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
               </div>
             </div>
 
-            {/* RIGHT SIDEBAR PANEL: RESULTS SUMMARY & EXPORT (col-span-4) */}
-            <div className="lg:col-span-4 space-y-3 overflow-y-auto h-full min-h-0 custom-scrollbar flex flex-col">
+            {/* RIGHT SIDEBAR PANEL: RESULTS SUMMARY & EXPORT (col-span-3) */}
+            <div className="lg:col-span-3 space-y-3 overflow-y-auto h-full min-h-0 custom-scrollbar flex flex-col">
               <div className="bg-white rounded-2xl p-4 border border-slate-300 shadow-sm space-y-4">
                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
                   <Info size={15} className="text-cyan-700" />
@@ -4929,9 +4929,9 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
 
           {/* Main 2-Column Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 h-full min-h-0 flex-1">
-            {/* LEFT COLUMN: FILE INPUTS & SIMULATION PARAMETERS (col-span-4) */}
+            {/* LEFT COLUMN: FILE INPUTS & SIMULATION PARAMETERS (col-span-3) */}
             <div
-              className={`lg:col-span-4 flex flex-col gap-2.5 h-full min-h-0 overflow-y-auto custom-scrollbar ${
+              className={`lg:col-span-3 flex flex-col gap-2.5 h-full min-h-0 overflow-y-auto custom-scrollbar ${
                 mobileTab === 'controls' ? 'flex' : 'hidden lg:flex'
               }`}
             >
@@ -5539,7 +5539,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
 
                       {/* Tarama Genişliği Güncelleme Çubuğu (Örn: 15m -> 40m anında değiştir & tara) */}
                       <div className="bg-white/90 border border-emerald-200 rounded-lg p-2 space-y-1.5">
-                        <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <span className="text-[10px] font-bold text-slate-700 whitespace-nowrap">
                             Tarama Koridoru:
                           </span>
@@ -5594,7 +5594,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-200/70">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-slate-200/70">
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
@@ -6744,9 +6744,9 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
               </div>
             </div>
 
-            {/* RIGHT COLUMN: INTERACTIVE MAP & SECTION PREVIEW (col-span-8) */}
+            {/* RIGHT COLUMN: INTERACTIVE MAP & SECTION PREVIEW (col-span-9) */}
             <div
-              className={`lg:col-span-8 flex flex-col gap-2.5 h-full min-h-0 ${
+              className={`lg:col-span-9 flex flex-col gap-2.5 h-full min-h-0 ${
                 mobileTab === 'preview' ? 'flex' : 'hidden lg:flex'
               }`}
             >
