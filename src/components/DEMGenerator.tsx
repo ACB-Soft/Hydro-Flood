@@ -3,7 +3,7 @@ import {
   Layers, Play, Download, AlertTriangle, 
   RefreshCw, Eye, EyeOff, Grid, Mountain, FileText,
   Upload, FileCode, Sliders, ZoomIn, RotateCcw, ArrowRight,
-  Droplets, Trash2, X, CheckCircle2, AlertCircle, Plus
+  Droplets, Trash2, X, CheckCircle2, AlertCircle, Plus, Search
 } from 'lucide-react';
 import { 
   extractPointsWithStatsFromCAD,
@@ -30,6 +30,7 @@ import {
   updateCachedCADSheetVisibility,
 } from '../utils/workspaceCache';
 import CADDiagnosticCard from './CADDiagnosticCard';
+import { CRS_LIST as CANONICAL_CRS_LIST, ED50_TM3_CODES, normalizeLegacyCrsCode } from '../utils/crsList';
 
 export interface CADLayer {
   name: string;
@@ -65,40 +66,7 @@ const CELL_SIZES = [
 
 const CRS_LIST = [
   { code: 'NONE', name: 'Seçilmedi (Yerel Koordinat)' },
-
-  // Global & Web Standard Systems
-  { code: 'EPSG:4326', name: 'WGS 84 (Coğrafi - Global)', def: '+proj=longlat +datum=WGS84 +no_defs' },
-  { code: 'EPSG:3857', name: 'WGS 84 / Pseudo-Mercator (Web Mercator)', def: '+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs' },
-  
-  // Turkey TUREF / TM (3-Degree)
-  { code: 'EPSG:5253', name: 'TUREF / TM27 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=27 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5254', name: 'TUREF / TM30 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=30 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5255', name: 'TUREF / TM33 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=33 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5256', name: 'TUREF / TM36 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=36 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5257', name: 'TUREF / TM39 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=39 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5258', name: 'TUREF / TM42 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=42 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5259', name: 'TUREF / TM45 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=45 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-
-  // WGS 84 / UTM Northern Hemisphere (6-Degree)
-  { code: 'EPSG:32635', name: 'WGS 84 / UTM Zone 35N (6°)', def: '+proj=utm +zone=35 +datum=WGS84 +units=m +no_defs' },
-  { code: 'EPSG:32636', name: 'WGS 84 / UTM Zone 36N (6°)', def: '+proj=utm +zone=36 +datum=WGS84 +units=m +no_defs' },
-  { code: 'EPSG:32637', name: 'WGS 84 / UTM Zone 37N (6°)', def: '+proj=utm +zone=37 +datum=WGS84 +units=m +no_defs' },
-  { code: 'EPSG:32638', name: 'WGS 84 / UTM Zone 38N (6°)', def: '+proj=utm +zone=38 +datum=WGS84 +units=m +no_defs' },
-
-  // ED50 (European Datum 1950) 3-Degree (TM)
-  { code: 'EPSG:5220', name: 'ED50 / TM27 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=27 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5221', name: 'ED50 / TM30 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=30 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5222', name: 'ED50 / TM33 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=33 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5223', name: 'ED50 / TM36 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=36 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5224', name: 'ED50 / TM39 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=39 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5225', name: 'ED50 / TM42 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=42 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5226', name: 'ED50 / TM45 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=45 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-
-  // ED50 (European Datum 1950) 6-Degree (UTM)
-  { code: 'EPSG:23035', name: 'ED50 / UTM Zone 35N (6°)', def: '+proj=utm +zone=35 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:23036', name: 'ED50 / UTM Zone 36N (6°)', def: '+proj=utm +zone=36 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:23037', name: 'ED50 / UTM Zone 37N (6°)', def: '+proj=utm +zone=37 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:23038', name: 'ED50 / UTM Zone 38N (6°)', def: '+proj=utm +zone=38 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
+  ...CANONICAL_CRS_LIST,
 ];
 
 const getAciColor = (colorNum?: any, defaultColor = '#38bdf8'): string => {
@@ -177,6 +145,7 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [demResult, setDemResult] = useState<DEMResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [layerSearch, setLayerSearch] = useState<string>('');
 
   // Canvas Viewport Transforms
   const demCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -187,6 +156,10 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
 
   const activeLayers = layers.filter(l => l.visible);
   const activeLayerNames = new Set(activeLayers.map(l => l.name));
+  const normalizedLayerQuery = layerSearch.trim().toLocaleLowerCase('tr-TR');
+  const filteredLayers = normalizedLayerQuery
+    ? layers.filter((l) => l.name.toLocaleLowerCase('tr-TR').includes(normalizedLayerQuery))
+    : layers;
   const cadFormat: string = dxfData?.metadata?.format || 'DXF';
 
   // Detect Z statistics from active layers and CAD extraction options
@@ -775,12 +748,12 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                 <span>Koordinat Sistemi (CRS):</span>
                 {crs !== 'NONE' && (
                   <span className="text-[9px] font-mono text-cyan-800 font-bold bg-cyan-50 px-1.5 py-0.2 rounded border border-cyan-200">
-                    {crs}
+                    {normalizeLegacyCrsCode(crs)}
                   </span>
                 )}
               </label>
               <select
-                value={crs || 'NONE'}
+                value={normalizeLegacyCrsCode(crs || 'NONE')}
                 onChange={(e) => setCrs(e.target.value)}
                 className="w-full bg-white border border-slate-300 focus:border-cyan-600 rounded-xl px-2 py-1.5 text-xs font-bold text-cyan-900 outline-none cursor-pointer transition-all shadow-sm"
               >
@@ -793,7 +766,7 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                   ))}
                 </optgroup>
                 <optgroup label="ED50 / TM (3° - Türkiye)">
-                  {CRS_LIST.filter(c => c.code.startsWith('EPSG:522')).map(item => (
+                  {CRS_LIST.filter(c => (ED50_TM3_CODES as readonly string[]).includes(c.code)).map(item => (
                     <option key={item.code} value={item.code} className="bg-white text-slate-900">
                       {item.code} - {item.name}
                     </option>
@@ -825,13 +798,13 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
           </div>
 
           {/* Card 2: Katman Yöneticisi - Always Visible */}
-          <div className="bg-white border border-slate-300 rounded-2xl p-3 flex flex-col flex-1 min-h-[140px] shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between mb-2 shrink-0">
+          <div className="bg-white border border-slate-300 rounded-2xl p-3 flex flex-col shrink-0 shadow-sm overflow-hidden">
+            <div className="flex items-center justify-between mb-2 shrink-0 gap-2">
               <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                 <Layers size={13} className="text-cyan-700" />
                 2. Katman Yöneticisi
               </h3>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0">
                 {layers.length > 0 && (
                   <button
                     onClick={() => {
@@ -843,33 +816,64 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                     {layers.every(l => l.visible) ? 'Tümünü Gizle' : 'Tümünü Aç'}
                   </button>
                 )}
-                <span className="text-[10px] text-slate-700 bg-slate-100 px-2 py-0.5 rounded-full font-semibold border border-slate-200">
+                <span className="text-[10px] text-slate-700 bg-slate-100 px-2 py-0.5 rounded-full font-semibold border border-slate-200 tabular-nums">
                   {layers.length} Katman
                 </span>
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-1 pr-1 min-h-0 custom-scrollbar">
+            {layers.length > 6 && (
+              <div className="relative mb-2 shrink-0">
+                <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  value={layerSearch}
+                  onChange={(e) => setLayerSearch(e.target.value)}
+                  placeholder="Katman ara..."
+                  className="w-full bg-slate-50 border border-slate-200 focus:border-cyan-600 focus:bg-white rounded-xl pl-7 pr-7 py-1 text-xs text-slate-800 outline-none transition-colors"
+                />
+                {layerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setLayerSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    title="Aramayı temizle"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className={`${layers.length > 0 ? 'h-[380px]' : 'min-h-[96px]'} overflow-y-auto space-y-1 pr-1 custom-scrollbar`}>
               {layers.length > 0 ? (
-                layers.map((l, idx) => (
-                  <div key={idx} className="flex items-center justify-between p-1.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <div className="flex items-center gap-2 min-w-0 pr-2">
-                      <span 
-                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-slate-300 shadow-sm" 
-                        style={{ backgroundColor: getAciColor(l.color) }}
-                      />
-                      <span className="text-xs text-slate-800 font-semibold truncate">{l.name}</span>
+                filteredLayers.length > 0 ? (
+                  filteredLayers.map((l) => (
+                    <div key={l.name} className="flex items-center justify-between px-2 py-1 rounded-lg bg-slate-50 border border-slate-200">
+                      <div className="flex items-center gap-2 min-w-0 pr-2">
+                        <span 
+                          className="w-2.5 h-2.5 rounded-full shrink-0 border border-slate-300 shadow-sm" 
+                          style={{ backgroundColor: getAciColor(l.color) }}
+                        />
+                        <span className="text-xs text-slate-800 font-semibold truncate" title={l.name}>{l.name}</span>
+                      </div>
+                      <button
+                        onClick={() => toggleLayer(l.name)}
+                        className={`w-8 h-4 rounded-full relative transition-colors shrink-0 cursor-pointer ${l.visible ? 'bg-cyan-600' : 'bg-slate-300'}`}
+                      >
+                        <div className={`w-3 h-3 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${l.visible ? 'left-[18px]' : 'left-0.5'}`} />
+                      </button>
                     </div>
-                    <button
-                      onClick={() => toggleLayer(l.name)}
-                      className={`w-8 h-4 rounded-full relative transition-colors shrink-0 cursor-pointer ${l.visible ? 'bg-cyan-600' : 'bg-slate-300'}`}
-                    >
-                      <div className={`w-3 h-3 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${l.visible ? 'left-[18px]' : 'left-0.5'}`} />
-                    </button>
+                  ))
+                ) : (
+                  <div className="h-full flex flex-col items-center justify-center text-center p-3 text-slate-400 space-y-1">
+                    <p className="text-xs text-slate-500 font-medium">
+                      "{layerSearch}" ile eşleşen katman bulunamadı.
+                    </p>
                   </div>
-                ))
+                )
               ) : (
-                <div className="h-full min-h-[90px] flex flex-col items-center justify-center text-center p-3 text-slate-400 space-y-1.5 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
+                <div className="h-full min-h-[96px] flex flex-col items-center justify-center text-center p-3 text-slate-400 space-y-1.5 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
                   <Layers size={22} className="text-slate-300" />
                   <p className="text-[11px] text-slate-500 font-medium leading-tight">
                     CAD dosyası (.dxf, .dwg, .dgn) yüklendiğinde katmanlar burada listelenecektir.

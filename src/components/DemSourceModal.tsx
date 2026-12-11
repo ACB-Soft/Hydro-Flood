@@ -10,7 +10,7 @@ import {
   Compass,
   Layers,
 } from 'lucide-react';
-import { CRSItem, CRS_LIST } from '../utils/crsList';
+import { CRSItem, CRS_LIST, ED50_TM3_CODES } from '../utils/crsList';
 import {
   DemProviderId,
   DemVectorInputs,
@@ -113,7 +113,7 @@ export const DemSourceModal: React.FC<DemSourceModalProps> = ({
     const metricDefaults = CRS_LIST.filter(
       (c) =>
         c.code.startsWith('EPSG:525') ||
-        c.code.startsWith('EPSG:522') ||
+        (ED50_TM3_CODES as readonly string[]).includes(c.code) ||
         c.code.startsWith('EPSG:326') ||
         c.code.startsWith('EPSG:327') ||
         c.code === 'EPSG:3857'

@@ -4,6 +4,33 @@ export interface CRSItem {
   def: string;
 }
 
+export const ED50_TM3_CODES = [
+  'EPSG:2319',
+  'EPSG:2320',
+  'EPSG:2321',
+  'EPSG:2322',
+  'EPSG:2323',
+  'EPSG:2324',
+  'EPSG:2325',
+] as const;
+
+const LEGACY_CRS_CODE_MAP: Record<string, string> = {
+  'EPSG:5220': 'EPSG:2319',
+  'EPSG:5221': 'EPSG:2320',
+  'EPSG:5222': 'EPSG:2321',
+  'EPSG:5223': 'EPSG:2322',
+  'EPSG:5224': 'EPSG:2323',
+  'EPSG:5225': 'EPSG:2324',
+  'EPSG:5226': 'EPSG:2325',
+};
+
+export function normalizeLegacyCrsCode(code: string): string {
+  return LEGACY_CRS_CODE_MAP[code] || code;
+}
+
+// ED50 (European Datum 1950) Turkey official 7-parameter transformation (EPSG:1784)
+const ED50_TURKEY_TOWGS84 = '+towgs84=-84.1,-101.8,-129.7,0,0,0.468,1.05';
+
 export const CRS_LIST: CRSItem[] = [
   // Global & Web Standard Systems
   { code: 'EPSG:4326', name: 'WGS 84 (Coğrafi - Global)', def: '+proj=longlat +datum=WGS84 +no_defs' },
@@ -57,18 +84,18 @@ export const CRS_LIST: CRSItem[] = [
   { code: 'EPSG:7856', name: 'GDA2020 / MGA Zone 56 (Sidney/Brisbane)', def: '+proj=utm +zone=56 +south +ellps=GRS80 +units=m +no_defs' },
   { code: 'EPSG:4490', name: 'CGCS2000 (Çin Coğrafi)', def: '+proj=longlat +ellps=GRS80 +no_defs' },
 
-  // ED50 (European Datum 1950) 3-Degree (TM)
-  { code: 'EPSG:5220', name: 'ED50 / TM27 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=27 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5221', name: 'ED50 / TM30 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=30 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5222', name: 'ED50 / TM33 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=33 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5223', name: 'ED50 / TM36 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=36 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5224', name: 'ED50 / TM39 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=39 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5225', name: 'ED50 / TM42 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=42 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5226', name: 'ED50 / TM45 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=45 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
+  // ED50 (European Datum 1950) 3-Degree (TM) - Turkey (EPSG:2319..2325)
+  { code: 'EPSG:2319', name: 'ED50 / TM27 (3°)', def: `+proj=tmerc +lat_0=0 +lon_0=27 +k=1 +x_0=500000 +y_0=0 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
+  { code: 'EPSG:2320', name: 'ED50 / TM30 (3°)', def: `+proj=tmerc +lat_0=0 +lon_0=30 +k=1 +x_0=500000 +y_0=0 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
+  { code: 'EPSG:2321', name: 'ED50 / TM33 (3°)', def: `+proj=tmerc +lat_0=0 +lon_0=33 +k=1 +x_0=500000 +y_0=0 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
+  { code: 'EPSG:2322', name: 'ED50 / TM36 (3°)', def: `+proj=tmerc +lat_0=0 +lon_0=36 +k=1 +x_0=500000 +y_0=0 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
+  { code: 'EPSG:2323', name: 'ED50 / TM39 (3°)', def: `+proj=tmerc +lat_0=0 +lon_0=39 +k=1 +x_0=500000 +y_0=0 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
+  { code: 'EPSG:2324', name: 'ED50 / TM42 (3°)', def: `+proj=tmerc +lat_0=0 +lon_0=42 +k=1 +x_0=500000 +y_0=0 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
+  { code: 'EPSG:2325', name: 'ED50 / TM45 (3°)', def: `+proj=tmerc +lat_0=0 +lon_0=45 +k=1 +x_0=500000 +y_0=0 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
   
-  // ED50 (European Datum 1950) 6-Degree (UTM)
-  { code: 'EPSG:23035', name: 'ED50 / UTM Zone 35N (6°)', def: '+proj=utm +zone=35 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:23036', name: 'ED50 / UTM Zone 36N (6°)', def: '+proj=utm +zone=36 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:23037', name: 'ED50 / UTM Zone 37N (6°)', def: '+proj=utm +zone=37 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:23038', name: 'ED50 / UTM Zone 38N (6°)', def: '+proj=utm +zone=38 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
+  // ED50 (European Datum 1950) 6-Degree (UTM) - Turkey Zones
+  { code: 'EPSG:23035', name: 'ED50 / UTM Zone 35N (6°)', def: `+proj=utm +zone=35 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
+  { code: 'EPSG:23036', name: 'ED50 / UTM Zone 36N (6°)', def: `+proj=utm +zone=36 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
+  { code: 'EPSG:23037', name: 'ED50 / UTM Zone 37N (6°)', def: `+proj=utm +zone=37 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
+  { code: 'EPSG:23038', name: 'ED50 / UTM Zone 38N (6°)', def: `+proj=utm +zone=38 +ellps=intl ${ED50_TURKEY_TOWGS84} +units=m +no_defs` },
 ];

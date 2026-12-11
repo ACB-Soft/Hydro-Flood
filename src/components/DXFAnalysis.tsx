@@ -21,6 +21,7 @@ import {
 } from '../utils/workspaceCache';
 import CADDiagnosticCard from './CADDiagnosticCard';
 import { cleanCADTextString, expandCADEntities } from '../utils/cadGeometry';
+import { CRS_LIST as CANONICAL_CRS_LIST, ED50_TM3_CODES, normalizeLegacyCrsCode } from '../utils/crsList';
 
 function distToSegmentSquared(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
   const l2 = (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1);
@@ -171,32 +172,18 @@ function hslToHex(h: number, s: number, l: number): string {
   return `#${rHex}${gHex}${bHex}`;
 }
 
-const CRS_LIST = [
+const CRS_LIST: Array<{ code: string; name: string; def?: string }> = [
   { code: 'NONE', name: 'Seçilmedi (Yerel Koordinat)' },
-  { code: 'EPSG:4326', name: 'WGS 84 (Coğrafi - Global)', def: '+proj=longlat +datum=WGS84 +no_defs' },
-  { code: 'EPSG:3857', name: 'WGS 84 / Pseudo-Mercator (Web Mercator)', def: '+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs' },
-  { code: 'EPSG:5253', name: 'TUREF / TM27 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=27 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5254', name: 'TUREF / TM30 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=30 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5255', name: 'TUREF / TM33 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=33 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5256', name: 'TUREF / TM36 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=36 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5257', name: 'TUREF / TM39 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=39 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5258', name: 'TUREF / TM42 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=42 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:5259', name: 'TUREF / TM45 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=45 +k=1 +x_0=500000 +y_0=0 +ellps=GRS80 +units=m +no_defs' },
-  { code: 'EPSG:32635', name: 'WGS 84 / UTM Zone 35N (6°)', def: '+proj=utm +zone=35 +datum=WGS84 +units=m +no_defs' },
-  { code: 'EPSG:32636', name: 'WGS 84 / UTM Zone 36N (6°)', def: '+proj=utm +zone=36 +datum=WGS84 +units=m +no_defs' },
-  { code: 'EPSG:32637', name: 'WGS 84 / UTM Zone 37N (6°)', def: '+proj=utm +zone=37 +datum=WGS84 +units=m +no_defs' },
-  { code: 'EPSG:32638', name: 'WGS 84 / UTM Zone 38N (6°)', def: '+proj=utm +zone=38 +datum=WGS84 +units=m +no_defs' },
-  { code: 'EPSG:5220', name: 'ED50 / TM27 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=27 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5221', name: 'ED50 / TM30 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=30 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5222', name: 'ED50 / TM33 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=33 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5223', name: 'ED50 / TM36 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=36 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5224', name: 'ED50 / TM39 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=39 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5225', name: 'ED50 / TM42 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=42 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:5226', name: 'ED50 / TM45 (3°)', def: '+proj=tmerc +lat_0=0 +lon_0=45 +k=1 +x_0=500000 +y_0=0 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:23035', name: 'ED50 / UTM Zone 35N (6°)', def: '+proj=utm +zone=35 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:23036', name: 'ED50 / UTM Zone 36N (6°)', def: '+proj=utm +zone=36 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:23037', name: 'ED50 / UTM Zone 37N (6°)', def: '+proj=utm +zone=37 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
-  { code: 'EPSG:23038', name: 'ED50 / UTM Zone 38N (6°)', def: '+proj=utm +zone=38 +ellps=intl +towgs84=-87,-98,-121,0,0,0,0 +units=m +no_defs' },
+  ...CANONICAL_CRS_LIST.filter((c) =>
+    [
+      'EPSG:4326',
+      'EPSG:3857',
+      'EPSG:5253', 'EPSG:5254', 'EPSG:5255', 'EPSG:5256', 'EPSG:5257', 'EPSG:5258', 'EPSG:5259',
+      'EPSG:32635', 'EPSG:32636', 'EPSG:32637', 'EPSG:32638',
+      ...ED50_TM3_CODES,
+      'EPSG:23035', 'EPSG:23036', 'EPSG:23037', 'EPSG:23038',
+    ].includes(c.code)
+  ),
 ];
 
 const BASEMAP_URLS: Record<string, string> = {
@@ -588,7 +575,7 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
     const worldMidY = midY + (pan.y / (fitScale * zoom));
 
     if (crs !== 'NONE') {
-      const crsItem = CRS_LIST.find(c => c.code === crs);
+      const crsItem = CRS_LIST.find(c => c.code === normalizeLegacyCrsCode(crs));
       if (crsItem?.def) {
         try {
           let projX = worldMidX;
@@ -960,7 +947,7 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
     }
 
     if (crs !== 'NONE') {
-      const crsItem = CRS_LIST.find(c => c.code === crs);
+      const crsItem = CRS_LIST.find(c => c.code === normalizeLegacyCrsCode(crs));
       if (crsItem?.def) {
         try {
           let projX = clickX;
@@ -1348,13 +1335,13 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
                 <span className="text-[10px] text-slate-500 font-medium">İsteğe Bağlı</span>
               </div>
               <select
-                value={crs}
+                value={normalizeLegacyCrsCode(crs)}
                 onChange={(e) => updateCrs(e.target.value)}
                 className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-cyan-500"
               >
                 {CRS_LIST.map((c) => (
                   <option key={c.code} value={c.code}>
-                    {c.name}
+                    {c.code === 'NONE' ? c.name : `${c.code} - ${c.name}`}
                   </option>
                 ))}
               </select>

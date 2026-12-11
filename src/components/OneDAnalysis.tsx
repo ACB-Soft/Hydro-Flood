@@ -102,7 +102,7 @@ import {
   parseStudyAreaKML,
   computeStudyAreaFloodOverlap
 } from '../utils/OneDEngine';
-import { CRS_LIST, CRSItem } from '../utils/crsList';
+import { CRS_LIST, CRSItem, ED50_TM3_CODES } from '../utils/crsList';
 import { MapAutoCenter } from './MapHelpers';
 import ManningLibraryModal from './ManningLibraryModal';
 import { CrossSectionManagerModal } from './CrossSectionManagerModal';
@@ -5396,7 +5396,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                       >
                         {![
                           'EPSG:5253','EPSG:5254','EPSG:5255','EPSG:5256','EPSG:5257','EPSG:5258','EPSG:5259',
-                          'EPSG:5220','EPSG:5221','EPSG:5222','EPSG:5223','EPSG:5224','EPSG:5225','EPSG:5226',
+                          ...ED50_TM3_CODES,
                           'EPSG:32635','EPSG:32636','EPSG:32637','EPSG:32638',
                           'EPSG:23035','EPSG:23036','EPSG:23037','EPSG:23038',
                           'EPSG:4326','EPSG:3857'
@@ -5415,7 +5415,7 @@ const OneDAnalysis: React.FC<OneDAnalysisProps> = ({ onBackToDashboard }) => {
                           ))}
                         </optgroup>
                         <optgroup label="ED50 / TM (3° - Türkiye)">
-                          {CRS_LIST.filter(c => c.code.startsWith('EPSG:522')).map(crs => (
+                          {CRS_LIST.filter(c => (ED50_TM3_CODES as readonly string[]).includes(c.code)).map(crs => (
                             <option key={crs.code} value={crs.code} className="bg-white text-slate-900 py-1">
                               {crs.code} - {crs.name}
                             </option>
