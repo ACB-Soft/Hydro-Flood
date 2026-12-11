@@ -54,8 +54,8 @@ const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="w-full shrink-0 z-50 bg-slate-200 border-b border-slate-300 shadow-sm px-4 sm:px-6 py-4 text-slate-900">
-      <div className="max-w-7xl mx-auto flex items-center justify-between">
+    <header className="w-full shrink-0 z-50 bg-slate-200 border-b border-slate-300 shadow-sm px-2 sm:px-4 lg:px-6 py-3 sm:py-3.5 text-slate-900">
+      <div className="w-full max-w-[1920px] mx-auto flex items-center justify-between">
         <div className="flex items-center gap-3 sm:gap-4">
           {activeTab !== 'dashboard' && (
             <button
