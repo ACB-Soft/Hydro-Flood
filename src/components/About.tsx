@@ -595,7 +595,7 @@ const About: React.FC = () => {
             </p>
           </div>
           <span className="self-start sm:self-auto px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
-            22 Kütüphane &amp; Referans
+            19 Kütüphane &amp; Referans
           </span>
         </div>
 
@@ -652,11 +652,11 @@ const About: React.FC = () => {
             </ul>
           </div>
 
-          {/* 2. CAD Dosya Biçimleri & Dönüşüm */}
+          {/* 2. CAD Dosya Biçimleri */}
           <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
             <h4 className="font-bold text-slate-900 flex items-center gap-2 border-b border-slate-200 pb-2">
               <Layers size={16} className="text-cyan-700 shrink-0" />
-              CAD Dosya Okuma &amp; Biçim Dönüştürme
+              CAD Dosya Okuma
             </h4>
             <ul className="space-y-2.5">
               <li className="space-y-0.5">
@@ -664,36 +664,7 @@ const About: React.FC = () => {
                   <span className="font-semibold text-slate-900 font-mono text-xs">dxf-parser</span>
                   <span className="text-[11px] text-slate-500 font-mono">v1.1.2 · MIT</span>
                 </div>
-                <p className="text-xs text-slate-600">AutoCAD ASCII DXF çizimlerinden katman, çizgi, yay, blok (INSERT) ve metin (TEXT/MTEXT) verilerini çözümleme.</p>
-              </li>
-              <li className="space-y-0.5">
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  <span className="font-semibold text-slate-900 font-mono text-xs">@mlightcad/libredwg-web</span>
-                  <span className="text-[11px] text-slate-500 font-mono">v0.9.0 · GPL-3.0 (GNU LibreDWG WASM)</span>
-                </div>
-                <p className="text-xs text-slate-600">AutoCAD ikili DWG (R13–R2018+) dosyalarını Web Worker içinde tarayıcıda doğrudan okuma.</p>
-              </li>
-              <li className="space-y-0.5">
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  <span className="font-semibold text-slate-900 font-mono text-xs">gdal3.js</span>
-                  <span className="text-[11px] text-slate-500 font-mono">v2.8.1 · MIT / GDAL X-MIT (WASM)</span>
-                </div>
-                <p className="text-xs text-slate-600">Tarayıcı içi GDAL/OGR WebAssembly motoru ile MicroStation V7 DGN okuma ve V7 DGN formatına dışa aktarma.</p>
-              </li>
-              <li className="space-y-0.5">
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  <a
-                    href="https://github.com/xware-net/v8file.net"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold text-cyan-800 hover:text-cyan-600 underline decoration-cyan-600/40 font-mono text-xs inline-flex items-center gap-1"
-                  >
-                    xware-net/v8file.net
-                    <ExternalLink size={11} />
-                  </a>
-                  <span className="text-[11px] text-slate-500 font-mono">Açık Kaynak Referans · MIT</span>
-                </div>
-                <p className="text-xs text-slate-600">MicroStation V8 DGN (OLE2/CFB konteyner, zlib önbellek akışları, model/seviye/geometri ikili yapısı) çözümleyicisinin temel aldığı referans tasarım.</p>
+                <p className="text-xs text-slate-600">AutoCAD ASCII DXF (`.dxf`) çizimlerinden katman, çizgi, yay, blok (INSERT) ve metin (TEXT/MTEXT) verilerini çözümleme.</p>
               </li>
             </ul>
           </div>

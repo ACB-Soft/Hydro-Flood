@@ -172,7 +172,7 @@ const Dashboard: React.FC<DashboardProps> = ({
                   CAD Dosya & CBS Harita Analizleri
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed mt-1">
-                  CAD (.dxf, .dwg, .dgn) harita çizimlerini yükleyin, katman yönetimini yapın, EPSG projeksiyon dönüşümü ile Google Earth / Esri / OSM altlıkları üzerinde 2D vektör harita analizi gerçekleştirin.
+                  CAD (.dxf) harita çizimlerini yükleyin, katman yönetimini yapın, EPSG projeksiyon dönüşümü ile Google Earth / Esri / OSM altlıkları üzerinde 2D vektör harita analizi gerçekleştirin.
                 </p>
               </div>
             </div>
@@ -202,7 +202,7 @@ const Dashboard: React.FC<DashboardProps> = ({
                   DEM & Topografya Üretici
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed mt-1">
-                  CAD (.dxf, .dwg, .dgn) projelerinizdeki kot noktalarından, bloklardan, kot yazılarından ve eşyükselti eğrilerinden (Izohips) 3D sayısal yükseklik matrisi (GeoTIFF) oluşturun.
+                  CAD (.dxf) projelerinizdeki kot noktalarından, bloklardan, kot yazılarından ve eşyükselti eğrilerinden (Izohips) 3D sayısal yükseklik matrisi (GeoTIFF) oluşturun.
                 </p>
               </div>
             </div>

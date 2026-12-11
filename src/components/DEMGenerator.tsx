@@ -17,7 +17,6 @@ import {
 import {
   CADDiagnosticError,
   CADDiagnosticPayload,
-  convertCADSourceToV7Dgn,
 } from '../utils/cadParser';
 import {
   CADSheetEntry,
@@ -113,7 +112,6 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
   const [uploadMessage, setUploadMessage] = useState<string | null>(null);
   const [cadDiagnostic, setCadDiagnostic] = useState<CADDiagnosticPayload | null>(null);
   const [parseErrorMsg, setParseErrorMsg] = useState<string | null>(null);
-  const [exportingSheetId, setExportingSheetId] = useState<string | null>(null);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -305,26 +303,6 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
     }
   };
 
-  const handleDownloadSheetV7Dgn = async (sheet: CADSheetEntry) => {
-    if (!sheet.sourceFile || exportingSheetId) return;
-    setExportingSheetId(sheet.id);
-    try {
-      const { blob, fileName } = await convertCADSourceToV7Dgn(sheet.sourceFile);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (err: any) {
-      setParseWarnings((prev) => [...prev, `${sheet.fileName}: ${err?.message || 'V7 DGN oluşturulamadı.'}`]);
-    } finally {
-      setExportingSheetId(null);
-    }
-  };
-
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
     if (files.length === 0) return;
@@ -402,7 +380,7 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
 
   const handleGenerateDEM = async () => {
     if (!dxfData) {
-      setErrorMsg('Lütfen önce geçerli bir DXF, DWG veya V7 DGN dosyası yükleyin.');
+      setErrorMsg('Lütfen önce geçerli bir DXF (.dxf) dosyası yükleyin.');
       return;
     }
 
@@ -525,10 +503,10 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                 <FileCode size={14} className="text-cyan-700" />
-                1. Çoklu CAD Dosya Kaynağı
+                1. Çoklu DXF Dosya Kaynağı
               </h3>
               <span className="text-[10px] font-mono text-slate-500">
-                {dxfData ? cadFormat : 'DXF · DWG · DGN'}
+                {dxfData ? cadFormat : 'DXF'}
               </span>
             </div>
 
@@ -536,7 +514,7 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 space-y-2">
                 <div className="flex items-center justify-between text-xs gap-2">
                   <span className="text-slate-900 font-mono font-bold truncate" title={dxfFileName || undefined}>
-                    {dxfFileName || 'CAD_Harita'}
+                    {dxfFileName || 'DXF_Harita'}
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
                     <label className="text-[10px] text-cyan-700 hover:text-cyan-900 font-bold cursor-pointer flex items-center gap-0.5 underline">
@@ -545,7 +523,7 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                       <input
                         type="file"
                         multiple
-                        accept=".dxf,.dwg,.dgn,.geojson,.json,.kml,.gml,.gpkg,.zip"
+                        accept=".dxf"
                         disabled={isParsing}
                         onChange={handleAddFilesUpload}
                         className="hidden"
@@ -616,17 +594,6 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                           </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          {sheet.status === 'ready' && sheet.canExportV7Dgn && sheet.sourceFile && (
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadSheetV7Dgn(sheet)}
-                              disabled={exportingSheetId === sheet.id}
-                              className="p-1 rounded bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
-                              title="MicroStation V7 DGN kopyası indir"
-                            >
-                              <Download size={10} />
-                            </button>
-                          )}
                           {sheet.status === 'ready' && (
                             <button
                               type="button"
@@ -697,15 +664,15 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                 >
                   <Upload size={18} className="mx-auto text-slate-500 mb-1" />
                   <span className="text-xs text-slate-800 font-bold block">
-                    Tekli veya Çoklu (.dxf / .dwg / .dgn) Pafta Seçin
+                    Tekli veya Çoklu (.dxf) Pafta Seçin
                   </span>
                   <span className="text-[10px] text-slate-500 block">
-                    10+ DGN paftası birlikte yüklenip tek DEM'de birleştirilebilir
+                    10+ DXF paftası birlikte yüklenip tek DEM'de birleştirilebilir
                   </span>
                   <input
                     type="file"
                     multiple
-                    accept=".dxf,.dwg,.dgn,.geojson,.json,.kml,.gml,.gpkg,.zip"
+                    accept=".dxf"
                     onChange={handleFileUpload}
                     className="hidden"
                   />
@@ -876,7 +843,7 @@ const DEMGenerator: React.FC<DEMGeneratorProps> = ({
                 <div className="h-full min-h-[96px] flex flex-col items-center justify-center text-center p-3 text-slate-400 space-y-1.5 bg-slate-50/70 rounded-xl border border-dashed border-slate-200">
                   <Layers size={22} className="text-slate-300" />
                   <p className="text-[11px] text-slate-500 font-medium leading-tight">
-                    CAD dosyası (.dxf, .dwg, .dgn) yüklendiğinde katmanlar burada listelenecektir.
+                    DXF dosyası (.dxf) yüklendiğinde katmanlar burada listelenecektir.
                   </p>
                 </div>
               )}

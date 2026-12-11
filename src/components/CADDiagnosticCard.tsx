@@ -68,7 +68,7 @@ export const CADDiagnosticCard: React.FC<CADDiagnosticCardProps> = ({
       {diagnostic.steps && diagnostic.steps.length > 0 && (
         <div className="bg-white/80 border border-amber-200/90 rounded-lg p-2 space-y-1">
           <div className="text-[10px] font-bold text-slate-800">
-            Önerilen V7 DGN / DXF Dönüştürme Adımları:
+            Önerilen DXF Dönüştürme Adımları:
           </div>
           <ol className="space-y-1 text-[10px] text-slate-700">
             {diagnostic.steps.map((step, i) => (

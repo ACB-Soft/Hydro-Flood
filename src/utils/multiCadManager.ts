@@ -343,7 +343,7 @@ export async function parseCADSheetBatch(
       const diagnostic = err instanceof CADDiagnosticError ? err.diagnostic : null;
       const errorMessage =
         err?.message ||
-        'Pafta ayrıştırılamadı. Geçerli bir DXF, DWG veya DGN (V7/V8) dosyası olduğundan emin olun.';
+        'Pafta ayrıştırılamadı. Geçerli bir AutoCAD ASCII DXF (.dxf) dosyası olduğundan emin olun.';
 
       workingSheets = workingSheets.map((s) =>
         s.id === entry.id

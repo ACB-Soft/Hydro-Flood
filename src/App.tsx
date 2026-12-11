@@ -236,10 +236,10 @@ export default function App() {
     const readyCount = cadSheets.filter((s) => s.status === 'ready').length;
     if (readyCount === 0) return;
 
-    const merged = buildMergedCADState(cadSheets, dxfLayers);
-    setDxfData(merged.mergedParsed);
-    setDxfLayers(merged.mergedLayers);
-    setDxfFileName(merged.mergedTitle);
+    const mergedScene = buildMergedCADState(cadSheets);
+    setDxfData(mergedScene.mergedParsed);
+    setDxfLayers((prevLayers) => buildMergedCADState(cadSheets, prevLayers).mergedLayers);
+    setDxfFileName(mergedScene.mergedTitle);
   }, [cadSheets, isCacheHydrated]);
 
   useEffect(() => {

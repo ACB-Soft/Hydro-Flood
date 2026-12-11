@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Upload, Eye, EyeOff, FileCode, Search, RefreshCw, Layers, ZoomIn, ZoomOut, Compass, RotateCcw, Sliders, Mountain, Globe, Sun, Moon, MousePointerClick, Info, X, Download, Trash2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Upload, Eye, EyeOff, FileCode, Search, RefreshCw, Layers, ZoomIn, ZoomOut, Compass, RotateCcw, Sliders, Mountain, Globe, Sun, Moon, MousePointerClick, Info, X, Trash2, CheckCircle2, AlertCircle } from 'lucide-react';
 import proj4 from 'proj4';
 import { MapContainer, TileLayer, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -7,7 +7,6 @@ import {
   CADDiagnosticError,
   CADDiagnosticPayload,
   CADTextEncoding,
-  convertCADSourceToV7Dgn,
 } from '../utils/cadParser';
 import {
   CADSheetEntry,
@@ -226,10 +225,10 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
   const [uploadMessage, setUploadMessage] = useState<string | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
   const [cadDiagnostic, setCadDiagnostic] = useState<CADDiagnosticPayload | null>(null);
-  const [exportingSheetId, setExportingSheetId] = useState<string | null>(null);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [localDxfData, setLocalDxfData] = useState<any>(null);
   const [localLayers, setLocalLayers] = useState<CADLayer[]>([]);
+  const [layerSearch, setLayerSearch] = useState<string>('');
   const [isDragOver, setIsDragOver] = useState(false);
 
   const cadSheets = propsCadSheets ?? localCadSheets;
@@ -239,6 +238,15 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
   const crs = propsCrs ?? localCrs;
   const isParsed = Boolean(dxfData);
 
+  const normalizedLayerQuery = layerSearch.trim().toLocaleLowerCase('tr-TR');
+  const filteredLayers = useMemo(
+    () =>
+      normalizedLayerQuery
+        ? layers.filter((l) => l.name.toLocaleLowerCase('tr-TR').includes(normalizedLayerQuery))
+        : layers,
+    [layers, normalizedLayerQuery]
+  );
+
   const expandedEntities = useMemo(() => {
     if (!dxfData || !Array.isArray(dxfData.entities)) return [];
     return expandCADEntities(dxfData.entities, dxfData.blocks, { expandInserts: true });
@@ -247,26 +255,27 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
   const cadFormat: string | null = dxfData?.metadata?.format || (dxfData ? 'DXF' : null);
 
   const updateDxfData = (data: any) => {
-    setLocalDxfData(data);
-    propsSetDxfData?.(data);
+    if (propsSetDxfData) {
+      propsSetDxfData(data);
+    } else {
+      setLocalDxfData(data);
+    }
   };
 
   const updateLayers = (newLayers: CADLayer[] | ((prev: CADLayer[]) => CADLayer[])) => {
-    if (typeof newLayers === 'function') {
-      setLocalLayers(prev => {
-        const updated = newLayers(prev);
-        propsSetLayers?.(updated);
-        return updated;
-      });
+    if (propsSetLayers) {
+      propsSetLayers(newLayers);
     } else {
       setLocalLayers(newLayers);
-      propsSetLayers?.(newLayers);
     }
   };
 
   const updateCrs = (c: string) => {
-    setLocalCrs(c);
-    propsSetCrs?.(c);
+    if (propsSetCrs) {
+      propsSetCrs(c);
+    } else {
+      setLocalCrs(c);
+    }
   };
 
   // Standalone fallback sync when DXFAnalysis manages its own localCadSheets
@@ -461,26 +470,6 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
     setCadDiagnostic(null);
     setParseWarnings([]);
     setUploadMessage(null);
-  };
-
-  const handleDownloadSheetV7Dgn = async (sheet: CADSheetEntry) => {
-    if (!sheet.sourceFile || exportingSheetId) return;
-    setExportingSheetId(sheet.id);
-    try {
-      const { blob, fileName } = await convertCADSourceToV7Dgn(sheet.sourceFile);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (err: any) {
-      setParseWarnings((prev) => [...prev, `${sheet.fileName}: ${err?.message || 'V7 DGN oluşturulamadı.'}`]);
-    } finally {
-      setExportingSheetId(null);
-    }
   };
 
   const toggleLayer = (layerName: string) => {
@@ -1272,14 +1261,14 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
           mobileTab === 'controls' ? 'flex' : 'hidden lg:flex'
         }`}>
           
-          {/* 1. Çoklu CAD Pafta Seçici */}
+          {/* 1. Çoklu DXF Pafta Seçici */}
           <div className="bg-white border border-slate-300 rounded-2xl p-2.5 shrink-0 shadow-sm space-y-1.5">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                 <Upload size={13} className="text-cyan-600" />
-                1. Çoklu CAD Paftası Seç
+                1. Çoklu DXF Paftası Seç
               </h3>
-              <span className="text-[10px] font-mono text-slate-500">DXF · DWG · DGN</span>
+              <span className="text-[10px] font-mono text-slate-500">DXF</span>
             </div>
             
             <label
@@ -1302,7 +1291,7 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
               <input
                 type="file"
                 multiple
-                accept=".dxf,.dwg,.dgn,.geojson,.json,.kml,.gml,.gpkg,.zip"
+                accept=".dxf"
                 className="hidden"
                 onChange={handleFileUpload}
               />
@@ -1315,10 +1304,10 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
                     ? pendingFiles.length === 1
                       ? pendingFiles[0].name
                       : `${pendingFiles.length} dosya seçildi (Açmaya hazır)`
-                    : 'Tekli veya Çoklu (10+ Pafta) Seç / Bırak'}
+                    : 'Tekli veya Çoklu (.dxf) Pafta Seç / Bırak'}
                 </p>
                 <p className="text-[10px] text-slate-500 truncate">
-                  IndexedDB ile oturumlar arası önbelleklenir
+                  AutoCAD ASCII DXF · IndexedDB ile önbelleklenir
                 </p>
               </div>
             </label>
@@ -1492,17 +1481,6 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
-                        {sheet.status === 'ready' && sheet.canExportV7Dgn && sheet.sourceFile && (
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadSheetV7Dgn(sheet)}
-                            disabled={exportingSheetId === sheet.id}
-                            className="p-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
-                            title="MicroStation V7 DGN kopyası indir"
-                          >
-                            <Download size={11} />
-                          </button>
-                        )}
                         {sheet.status === 'ready' && (
                           <button
                             type="button"
@@ -1535,38 +1513,80 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
           </div>
 
           {/* 4. Katman Yöneticisi - En Fazla Yüksekliği Kaplar */}
-          <div className="bg-white border border-slate-300 rounded-2xl p-2.5 flex flex-col flex-1 min-h-[180px] shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between mb-2 shrink-0">
+          <div className="bg-white border border-slate-300 rounded-2xl p-2.5 flex flex-col flex-1 min-h-[220px] shadow-sm overflow-hidden">
+            <div className="flex items-center justify-between mb-2 shrink-0 gap-2">
               <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                 <Layers size={13} className="text-cyan-600" />
                 4. Katman Yöneticisi
               </h3>
-              {layers.length > 0 && (
-                <span className="text-[10px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full font-medium tabular-nums">
-                  {layers.length} Katman
-                </span>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {layers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allVisible = layers.every(l => l.visible);
+                      updateLayers(prev => prev.map(l => ({ ...l, visible: !allVisible })));
+                    }}
+                    className="text-[10px] text-cyan-700 hover:underline font-bold cursor-pointer"
+                  >
+                    {layers.every(l => l.visible) ? 'Tümünü Gizle' : 'Tümünü Aç'}
+                  </button>
+                )}
+                {layers.length > 0 && (
+                  <span className="text-[10px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full font-medium tabular-nums">
+                    {layers.length} Katman
+                  </span>
+                )}
+              </div>
             </div>
+
+            {layers.length > 6 && (
+              <div className="relative mb-2 shrink-0">
+                <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  value={layerSearch}
+                  onChange={(e) => setLayerSearch(e.target.value)}
+                  placeholder="Katman ara..."
+                  className="w-full bg-slate-50 border border-slate-200 focus:border-cyan-600 focus:bg-white rounded-xl pl-7 pr-7 py-1 text-xs text-slate-800 outline-none transition-colors"
+                />
+                {layerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setLayerSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    title="Aramayı temizle"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="flex-1 overflow-y-auto space-y-1 pr-1 min-h-0 custom-scrollbar">
               {layers.length === 0 ? (
                 <div className="text-center py-6 text-slate-500 text-xs">
                   Ayrıştırılmış katman verisi yok.
                 </div>
+              ) : filteredLayers.length === 0 ? (
+                <div className="text-center py-6 text-slate-500 text-xs">
+                  &quot;{layerSearch}&quot; ile eşleşen katman bulunamadı.
+                </div>
               ) : (
-                layers.map((l, idx) => (
-                  <div key={idx} className="flex items-center justify-between p-1.5 rounded-xl bg-slate-50 border border-slate-200">
+                filteredLayers.map((l) => (
+                  <div key={l.name} className="flex items-center justify-between p-1.5 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="flex items-center gap-2 min-w-0 pr-2">
                       <span 
                         className="w-2.5 h-2.5 rounded-full shrink-0 border border-slate-300 shadow-sm" 
                         style={{ backgroundColor: getAciColor(l.color, '#38bdf8', canvasTheme === 'light' && basemap === 'none') }}
                         title={`Renk Kodu: ${l.color}`}
                       />
-                      <span className="text-xs text-slate-800 truncate font-medium">{l.name}</span>
+                      <span className="text-xs text-slate-800 truncate font-medium" title={l.name}>{l.name}</span>
                     </div>
                     <button
+                      type="button"
                       onClick={() => toggleLayer(l.name)}
-                      className={`w-8 h-4 rounded-full relative transition-colors shrink-0 ${l.visible ? 'bg-cyan-600' : 'bg-slate-300'}`}
+                      className={`w-8 h-4 rounded-full relative transition-colors shrink-0 cursor-pointer ${l.visible ? 'bg-cyan-600' : 'bg-slate-300'}`}
                     >
                       <div className={`w-3 h-3 bg-white rounded-full absolute top-0.5 transition-all ${l.visible ? 'left-[18px]' : 'left-0.5'}`} />
                     </button>
@@ -1845,11 +1865,11 @@ const DXFAnalysis: React.FC<DXFAnalysisProps> = ({
                   <p className="text-xs text-slate-600">
                     {mobileTab === 'map' ? (
                       <>
-                        Üstteki <span className="text-cyan-700 font-bold">Paneli Aç</span> butonundan bir .dxf, .dwg veya .dgn dosyası seçip haritanızı ekrana yükleyebilirsiniz.
+                        Üstteki <span className="text-cyan-700 font-bold">Paneli Aç</span> butonundan bir .dxf dosyası seçip haritanızı ekrana yükleyebilirsiniz.
                       </>
                     ) : (
                       <>
-                        Sol taraftaki panelden bir .dxf, .dwg veya .dgn dosyası seçip &apos;Dosyayı Aç / Ayrıştır&apos; butonuna basarak haritanızı ekrana yükleyebilirsiniz.
+                        Sol taraftaki panelden bir .dxf dosyası seçip &apos;Dosyayı Aç / Ayrıştır&apos; butonuna basarak haritanızı ekrana yükleyebilirsiniz.
                       </>
                     )}
                   </p>
