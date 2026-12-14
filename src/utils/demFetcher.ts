@@ -69,7 +69,7 @@ export interface FetchedDemResult {
   warnings: string[];
 }
 
-const MAX_GRID_DIM = 1024;
+export const MAX_GRID_DIM = 2560;
 const MIN_GRID_DIM = 16;
 const MAX_AREA_KM2 = 10000;
 const BLOCK_SIZE = 16;
@@ -614,7 +614,7 @@ function chooseAwsZoom(extent: DemExtentSummary): {
     const tyMin = Math.min(nw.y, se.y);
     const tyMax = Math.max(nw.y, se.y);
     const count = (txMax - txMin + 1) * (tyMax - tyMin + 1);
-    if (count <= 36 || z === 9) {
+    if (count <= 49 || z === 9) {
       const nativePxMeters =
         (156543.03392 * Math.cos((extent.centerLat * Math.PI) / 180)) / Math.pow(2, z);
       return {

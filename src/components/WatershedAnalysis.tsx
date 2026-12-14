@@ -45,6 +45,7 @@ import {
 import {
   RATIONAL_C_PRESETS,
   SCS_CN_PRESETS,
+  WaterBodyStats,
   WatershedDEM,
   WatershedPreprocessSummary,
   WatershedStats,
@@ -266,6 +267,7 @@ const WatershedAnalysis: React.FC = () => {
   // Stream extraction threshold (in cells, derived or slid)
   const [streamThresholdCells, setStreamThresholdCells] = useState<number>(150);
   const [streamLinesWgs, setStreamLinesWgs] = useState<[number, number][][]>([]);
+  const [waterBodies, setWaterBodies] = useState<WaterBodyStats[]>([]);
 
   // 4. Basin Delineation Mode
   const [basinMode, setBasinMode] = useState<WatershedMode>('watershed');
@@ -630,6 +632,7 @@ const WatershedAnalysis: React.FC = () => {
     setPreprocessSummary(null);
     setFlowAccGrid(null);
     setStreamLinesWgs([]);
+    setWaterBodies([]);
     setWatersheds([]);
     setActiveWatershedId(null);
     setTotalOutletsFound(null);
@@ -652,8 +655,8 @@ const WatershedAnalysis: React.FC = () => {
 
       if (lower.endsWith('.tif') || lower.endsWith('.tiff')) {
         const streamed = await streamGeoTiffFromFile(file, {
-          maxDim: 1400,
-          maxPixels: 1400 * 1400,
+          maxDim: 2560,
+          maxPixels: 2560 * 2560,
           fallbackOrigin: { xll: 35.0, yll: 39.0, cellSize: 10 },
           onProgress: (pct, msg) => {
             setDemUploadProgress(pct);
@@ -804,6 +807,7 @@ const WatershedAnalysis: React.FC = () => {
     setPreprocessProgress(5);
     setPreprocessStatus('Hidrolojik motor başlatılıyor...');
     setWatersheds([]);
+    setWaterBodies([]);
     setActiveWatershedId(null);
     setTotalOutletsFound(null);
 
@@ -834,6 +838,18 @@ const WatershedAnalysis: React.FC = () => {
         setPreprocessStatus('Hazır');
         setFlowAccGrid(msg.flowAcc);
         setPreprocessSummary(msg.summary);
+
+        const hydratedWaterBodies: WaterBodyStats[] = (msg.waterBodies || []).map((wb: any) => ({
+          id: wb.id,
+          kind: wb.kind,
+          label: wb.label,
+          areaKm2: wb.areaKm2,
+          meanElevM: wb.meanElevM,
+          polygonsWgs: (wb.polygonsGrid || []).map((ring: [number, number][]) =>
+            ring.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
+          ),
+        }));
+        setWaterBodies(hydratedWaterBodies);
 
         // Immediately extract streams at current threshold
         const valid = Math.max(100, msg.summary.validCells);
@@ -1004,11 +1020,12 @@ const WatershedAnalysis: React.FC = () => {
   };
 
   const handleExportKml = () => {
-    if (watersheds.length === 0 && streamLinesWgs.length === 0) return;
+    if (watersheds.length === 0 && streamLinesWgs.length === 0 && waterBodies.length === 0) return;
     const exportWatersheds = activeWatershed ? [activeWatershed] : watersheds;
     const kml = buildWatershedKmlString({
       watersheds: exportWatersheds,
       streamLinesWgs,
+      waterBodies,
       crsCode: selectedCRS.code,
       rationalResult,
       scsResult,
@@ -1531,10 +1548,31 @@ const WatershedAnalysis: React.FC = () => {
                     <strong className="text-slate-900">{preprocessSummary.sinkCellsFilled.toLocaleString('tr-TR')} hcr</strong>
                   </div>
                   <div>
-                    <span className="text-slate-500 font-sans block">Toplam Drenaj</span>
+                    <span className="text-slate-500 font-sans block">Toplam Kara Drenajı</span>
                     <strong className="text-slate-900">{preprocessSummary.totalDrainageAreaKm2.toFixed(2)} km²</strong>
                   </div>
                 </div>
+
+                {waterBodies.length > 0 && (
+                  <div className="bg-sky-50 border border-sky-200 rounded-xl p-2 text-[10px] space-y-1">
+                    <div className="font-bold text-sky-900">
+                      Tespit Edilen Su Kütleleri ({waterBodies.length})
+                    </div>
+                    <div className="space-y-0.5 text-sky-800 font-mono tabular-nums">
+                      {waterBodies.slice(0, 4).map((wb) => (
+                        <div key={wb.id} className="flex items-center justify-between gap-2">
+                          <span className="font-sans truncate">{wb.label}</span>
+                          <span className="shrink-0">{wb.areaKm2.toFixed(2)} km²</span>
+                        </div>
+                      ))}
+                      {waterBodies.length > 4 && (
+                        <div className="font-sans text-[9px] text-sky-700">
+                          +{waterBodies.length - 4} su kütlesi daha
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Stream threshold slider */}
                 <div className="space-y-1">
@@ -2000,7 +2038,7 @@ const WatershedAnalysis: React.FC = () => {
                 </div>
               )}
 
-              {(watersheds.length > 0 || streamLinesWgs.length > 0) && (
+              {(watersheds.length > 0 || streamLinesWgs.length > 0 || waterBodies.length > 0) && (
                 <button
                   type="button"
                   onClick={handleExportKml}
@@ -2180,6 +2218,32 @@ const WatershedAnalysis: React.FC = () => {
                     />
                   ))}
 
+                {/* Detected Sea & Large Lake Water Bodies */}
+                {waterBodies.map((wb) =>
+                  wb.polygonsWgs.map((ring, rIdx) => (
+                    <Polygon
+                      key={`wb-${wb.id}-${rIdx}`}
+                      positions={ring}
+                      interactive={vectorDrawMode === 'none'}
+                      pathOptions={{
+                        color: wb.kind === 'sea' ? '#0369a1' : '#0891b2',
+                        fillColor: wb.kind === 'sea' ? '#0284c7' : '#06b6d4',
+                        fillOpacity: wb.kind === 'sea' ? 0.34 : 0.22,
+                        weight: wb.kind === 'sea' ? 1.8 : 1.5,
+                      }}
+                    >
+                      <Tooltip sticky>
+                        <div className="text-xs font-sans">
+                          <div className="font-bold text-sky-900">{wb.label}</div>
+                          <div className="font-mono tabular-nums text-slate-700">
+                            {wb.areaKm2.toFixed(2)} km² · Ort. Kot: {wb.meanElevM.toFixed(1)} m
+                          </div>
+                        </div>
+                      </Tooltip>
+                    </Polygon>
+                  ))
+                )}
+
                 {/* Active / Study Area Watershed Boundary ONLY */}
                 {activeWatershed &&
                   activeWatershed.polygonsWgs.map((ring, rIdx) => (
@@ -2304,39 +2368,53 @@ const WatershedAnalysis: React.FC = () => {
                 )}
               </MapContainer>
 
-              {/* Map Legend Overlay for Delineated Watershed */}
-              {activeWatershed && (
-                <div className="absolute bottom-3 left-3 z-[1050] bg-white/95 backdrop-blur-sm border border-slate-300 rounded-xl shadow-lg px-3 py-2 text-[11px] space-y-1.5 max-w-[230px]">
+              {/* Map Legend Overlay for Delineated Watershed & Water Bodies */}
+              {(activeWatershed || waterBodies.length > 0) && (
+                <div className="absolute bottom-3 left-3 z-[1050] bg-white/95 backdrop-blur-sm border border-slate-300 rounded-xl shadow-lg px-3 py-2 text-[11px] space-y-1.5 max-w-[235px]">
                   <div className="font-bold text-slate-900 border-b border-slate-200 pb-1">
                     Harita Lejantı
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="w-4 h-2.5 rounded-xs border-2 border-emerald-500 bg-emerald-500/20 shrink-0" />
-                    <span className="text-slate-800 font-medium">Havza Sınırı</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="w-4 h-1.5 rounded-full bg-blue-600 ring-1 ring-slate-300 shrink-0" />
-                    <span className="text-slate-900 font-semibold">Ana Dere</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="w-4 h-1 rounded-full bg-amber-500 shrink-0" />
-                    <span className="text-slate-800 font-medium">
-                      Yan Dereler ({activeWatershed.tributaryStreamsWgs?.length ?? 0})
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-red-600 border border-white ring-1 ring-slate-300 ml-0.5 mr-1 shrink-0" />
-                    <span className="text-slate-800 font-medium">Çıkış Noktası</span>
-                  </div>
-                  <label className="flex items-center gap-1.5 pt-1 border-t border-slate-200 cursor-pointer text-[10px] text-slate-600">
-                    <input
-                      type="checkbox"
-                      checked={showLongestPath}
-                      onChange={(e) => setShowLongestPath(e.target.checked)}
-                      className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
-                    />
-                    <span>En Uzun Akış Yolunu Göster</span>
-                  </label>
+                  {activeWatershed && (
+                    <>
+                      <div className="flex items-center gap-2">
+                        <span className="w-4 h-2.5 rounded-xs border-2 border-emerald-500 bg-emerald-500/20 shrink-0" />
+                        <span className="text-slate-800 font-medium">Havza Sınırı</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="w-4 h-1.5 rounded-full bg-blue-600 ring-1 ring-slate-300 shrink-0" />
+                        <span className="text-slate-900 font-semibold">Ana Dere</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="w-4 h-1 rounded-full bg-amber-500 shrink-0" />
+                        <span className="text-slate-800 font-medium">
+                          Yan Dereler ({activeWatershed.tributaryStreamsWgs?.length ?? 0})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-red-600 border border-white ring-1 ring-slate-300 ml-0.5 mr-1 shrink-0" />
+                        <span className="text-slate-800 font-medium">Çıkış Noktası</span>
+                      </div>
+                    </>
+                  )}
+                  {waterBodies.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <span className="w-4 h-2.5 rounded-xs border-2 border-sky-700 bg-sky-500/35 shrink-0" />
+                      <span className="text-slate-800 font-medium">
+                        Deniz / Göl ({waterBodies.length})
+                      </span>
+                    </div>
+                  )}
+                  {activeWatershed && (
+                    <label className="flex items-center gap-1.5 pt-1 border-t border-slate-200 cursor-pointer text-[10px] text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={showLongestPath}
+                        onChange={(e) => setShowLongestPath(e.target.checked)}
+                        className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
+                      />
+                      <span>En Uzun Akış Yolunu Göster</span>
+                    </label>
+                  )}
                 </div>
               )}
             </div>

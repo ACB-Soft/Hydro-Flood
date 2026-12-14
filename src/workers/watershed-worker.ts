@@ -30,12 +30,22 @@ const BASIN_PALETTE = [
   '#9333ea',
 ];
 
+interface WaterBodyRaw {
+  id: string;
+  kind: 'sea' | 'lake';
+  label: string;
+  areaKm2: number;
+  meanElevM: number;
+  polygonsGrid: Array<[number, number][]>;
+}
+
 interface CachedHydrologyState {
   rawDem: Float32Array;
   filledDem: Float32Array;
   flowDir: Uint8Array;
   flowAcc: Float32Array;
   slopePct: Float32Array;
+  waterMask: Uint8Array; // 0 = land, 1 = sea, 2 = lake / large water body
   width: number;
   height: number;
   effectiveCellSizeM: number;
@@ -175,6 +185,314 @@ function burnStreamsIntoDem(
   return out;
 }
 
+function detectWaterBodies(
+  rawDem: Float32Array,
+  width: number,
+  height: number,
+  effectiveCellSizeM: number
+): {
+  waterMask: Uint8Array;
+  waterBodies: WaterBodyRaw[];
+  seaCellCount: number;
+  lakeCellCount: number;
+} {
+  const total = width * height;
+  const waterMask = new Uint8Array(total);
+  const waterBodies: WaterBodyRaw[] = [];
+  const cellAreaM2 = effectiveCellSizeM * effectiveCellSizeM;
+
+  let validCount = 0;
+  for (let i = 0; i < total; i++) {
+    if (isValidElev(rawDem[i])) validCount++;
+  }
+  if (validCount === 0) {
+    return { waterMask, waterBodies, seaCellCount: 0, lakeCellCount: 0 };
+  }
+
+  const DX4 = [1, 0, -1, 0];
+  const DY4 = [0, 1, 0, -1];
+  const queue = new Int32Array(total);
+
+  // -------------------------------------------------------------------------
+  // 1. Sea Detection (z <= 0.08 m, covers FABDEM 0.0m ocean & Terrarium <= 0m)
+  // -------------------------------------------------------------------------
+  const visitedSea = new Uint8Array(total);
+  const minSeaCells = Math.max(6, Math.round(35_000 / Math.max(1, cellAreaM2)));
+  let seaCellCount = 0;
+  let seaIdxCounter = 0;
+
+  for (let start = 0; start < total; start++) {
+    if (visitedSea[start]) continue;
+    const sz = rawDem[start];
+    if (!isValidElev(sz) || sz > 0.08) continue;
+
+    visitedSea[start] = 1;
+    let qH = 0;
+    let qT = 0;
+    queue[qT++] = start;
+
+    const comp: number[] = [];
+    let minZ = sz;
+    let sumZ = 0;
+    let touchesEdgeOrNoData = false;
+    let minX = width;
+    let maxX = 0;
+    let minY = height;
+    let maxY = 0;
+
+    while (qH < qT) {
+      const idx = queue[qH++];
+      comp.push(idx);
+      const z = rawDem[idx];
+      if (z < minZ) minZ = z;
+      sumZ += z;
+
+      const x = idx % width;
+      const y = (idx / width) | 0;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      if (x === 0 || x === width - 1 || y === 0 || y === height - 1) {
+        touchesEdgeOrNoData = true;
+      }
+
+      for (let d = 0; d < 4; d++) {
+        const nx = x + DX4[d];
+        const ny = y + DY4[d];
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const ni = ny * width + nx;
+        const nz = rawDem[ni];
+        if (!isValidElev(nz)) {
+          touchesEdgeOrNoData = true;
+          continue;
+        }
+        if (!visitedSea[ni] && nz <= 0.08) {
+          visitedSea[ni] = 1;
+          queue[qT++] = ni;
+        }
+      }
+    }
+
+    const isSea =
+      comp.length >= minSeaCells ||
+      (touchesEdgeOrNoData && comp.length >= 4) ||
+      (minZ < -0.4 && comp.length >= 4);
+
+    if (isSea) {
+      seaIdxCounter++;
+      for (let k = 0; k < comp.length; k++) {
+        waterMask[comp[k]] = 1;
+      }
+      seaCellCount += comp.length;
+      const polygonsGrid = traceMaskPolygons(
+        (x, y) => x >= 0 && x < width && y >= 0 && y < height && waterMask[y * width + x] === 1 && visitedSea[y * width + x] === 1,
+        minX,
+        minY,
+        maxX,
+        maxY
+      );
+      if (polygonsGrid.length > 0) {
+        waterBodies.push({
+          id: `sea_${seaIdxCounter}`,
+          kind: 'sea',
+          label: seaIdxCounter === 1 ? 'Deniz / Kıyı Su Kütlesi' : `Deniz / Kıyı Suyu #${seaIdxCounter}`,
+          areaKm2: (comp.length * cellAreaM2) / 1e6,
+          meanElevM: sumZ / comp.length,
+          polygonsGrid,
+        });
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. Large Lake / Reservoir Detection (equipotential flat water surfaces
+  //    such as Lake Iznik ~85 m, Sapanca, dam reservoirs)
+  // -------------------------------------------------------------------------
+  const maxLocalDiff = new Float32Array(total);
+  const isFlatCand = new Uint8Array(total);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      if (waterMask[idx] !== 0) continue;
+      const z = rawDem[idx];
+      if (!isValidElev(z)) continue;
+
+      let validN = 0;
+      let maxD = 0;
+      for (let d = 0; d < 4; d++) {
+        const nx = x + DX4[d];
+        const ny = y + DY4[d];
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const nz = rawDem[ny * width + nx];
+        if (!isValidElev(nz)) continue;
+        validN++;
+        const diff = Math.abs(z - nz);
+        if (diff > maxD) maxD = diff;
+      }
+      maxLocalDiff[idx] = maxD;
+      if (validN >= 2 && maxD <= 0.25) {
+        isFlatCand[idx] = 1;
+      }
+    }
+  }
+
+  const visitedLake = new Uint8Array(total);
+  const compTag = new Int32Array(total);
+  const minLakeCells = Math.max(25, Math.round(120_000 / Math.max(1, cellAreaM2))); // >= 0.12 km² (12 ha)
+  let lakeCellCount = 0;
+  let lakeIdxCounter = 0;
+  let tagSeq = 0;
+
+  for (let start = 0; start < total; start++) {
+    if (!isFlatCand[start] || visitedLake[start] || waterMask[start] !== 0) continue;
+
+    tagSeq++;
+    const z0 = rawDem[start];
+    visitedLake[start] = 1;
+    let qH = 0;
+    let qT = 0;
+    queue[qT++] = start;
+
+    const comp: number[] = [];
+    let sumZ = 0;
+    let sumZ2 = 0;
+    let minX = width;
+    let maxX = 0;
+    let minY = height;
+    let maxY = 0;
+
+    while (qH < qT) {
+      const idx = queue[qH++];
+      comp.push(idx);
+      compTag[idx] = tagSeq;
+
+      const z = rawDem[idx];
+      sumZ += z;
+      sumZ2 += z * z;
+
+      const x = idx % width;
+      const y = (idx / width) | 0;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      for (let d = 0; d < 4; d++) {
+        const nx = x + DX4[d];
+        const ny = y + DY4[d];
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const ni = ny * width + nx;
+        if (visitedLake[ni] || waterMask[ni] !== 0) continue;
+        const nz = rawDem[ni];
+        if (!isValidElev(nz)) continue;
+        if (
+          maxLocalDiff[ni] <= 0.3 &&
+          Math.abs(nz - z) <= 0.18 &&
+          Math.abs(nz - z0) <= 0.6
+        ) {
+          visitedLake[ni] = 1;
+          queue[qT++] = ni;
+        }
+      }
+    }
+
+    if (comp.length < minLakeCells || comp.length >= validCount * 0.94) continue;
+
+    const meanZ = sumZ / comp.length;
+    const variance = Math.max(0, sumZ2 / comp.length - meanZ * meanZ);
+    const stdDev = Math.sqrt(variance);
+    if (stdDev > 0.36) continue;
+
+    // Compactness / interior check + surrounding terrain higher-rim check
+    let interiorCells = 0;
+    let totalRimContacts = 0;
+    let higherRimContacts = 0;
+
+    for (let k = 0; k < comp.length; k++) {
+      const idx = comp[k];
+      const x = idx % width;
+      const y = (idx / width) | 0;
+      let isInterior = true;
+
+      for (let d = 0; d < 4; d++) {
+        const nx = x + DX4[d];
+        const ny = y + DY4[d];
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const ni = ny * width + nx;
+        if (compTag[ni] !== tagSeq) {
+          isInterior = false;
+          if (waterMask[ni] === 0 && isValidElev(rawDem[ni])) {
+            totalRimContacts++;
+            if (rawDem[ni] >= meanZ - 0.15) {
+              higherRimContacts++;
+            }
+          }
+        }
+      }
+      if (isInterior) interiorCells++;
+    }
+
+    const interiorRatio = interiorCells / comp.length;
+    if (interiorCells < 8 || interiorRatio < 0.18) continue;
+
+    const rimHigherRatio = totalRimContacts > 0 ? higherRimContacts / totalRimContacts : 0;
+    if (totalRimContacts < 8 || rimHigherRatio < 0.65) continue;
+
+    // Absorb tiny 1-pixel noise specks surrounded by >= 3 lake neighbors within ±1.0 m
+    const extraShore: number[] = [];
+    for (let y = Math.max(1, minY); y <= Math.min(height - 2, maxY); y++) {
+      for (let x = Math.max(1, minX); x <= Math.min(width - 2, maxX); x++) {
+        const idx = y * width + x;
+        if (compTag[idx] === tagSeq || waterMask[idx] !== 0 || !isValidElev(rawDem[idx])) continue;
+        if (Math.abs(rawDem[idx] - meanZ) > 1.0) continue;
+        let adjLake = 0;
+        for (let d = 0; d < 4; d++) {
+          const ni = (y + DY4[d]) * width + (x + DX4[d]);
+          if (compTag[ni] === tagSeq) adjLake++;
+        }
+        if (adjLake >= 3) extraShore.push(idx);
+      }
+    }
+    for (let k = 0; k < extraShore.length; k++) {
+      const idx = extraShore[k];
+      compTag[idx] = tagSeq;
+      comp.push(idx);
+    }
+
+    lakeIdxCounter++;
+    for (let k = 0; k < comp.length; k++) {
+      waterMask[comp[k]] = 2;
+    }
+    lakeCellCount += comp.length;
+
+    const polygonsGrid = traceMaskPolygons(
+      (x, y) => x >= 0 && x < width && y >= 0 && y < height && compTag[y * width + x] === tagSeq,
+      minX,
+      minY,
+      maxX,
+      maxY
+    );
+    if (polygonsGrid.length > 0) {
+      waterBodies.push({
+        id: `lake_${lakeIdxCounter}`,
+        kind: 'lake',
+        label:
+          lakeIdxCounter === 1
+            ? 'Göl / Büyük Su Kütlesi'
+            : `Göl / Büyük Su Kütlesi #${lakeIdxCounter}`,
+        areaKm2: (comp.length * cellAreaM2) / 1e6,
+        meanElevM: meanZ,
+        polygonsGrid,
+      });
+    }
+  }
+
+  return { waterMask, waterBodies, seaCellCount, lakeCellCount };
+}
+
 function computePreprocess(
   rawDem: Float32Array,
   width: number,
@@ -184,12 +502,20 @@ function computePreprocess(
   burnDepthM = 0
 ) {
   const total = width * height;
+  self.postMessage({ type: 'progress', percent: 8, status: 'Deniz ve büyük su kütleleri tespit ediliyor...' });
+  const { waterMask, waterBodies, seaCellCount, lakeCellCount } = detectWaterBodies(
+    rawDem,
+    width,
+    height,
+    effectiveCellSizeM
+  );
+
   const condInput =
     burnPolylinesGrid && burnPolylinesGrid.length > 0 && burnDepthM > 0
       ? burnStreamsIntoDem(rawDem, width, height, burnPolylinesGrid, burnDepthM)
       : rawDem;
 
-  self.postMessage({ type: 'progress', percent: 15, status: 'Çukurlar dolduruluyor (Priority-Flood)...' });
+  self.postMessage({ type: 'progress', percent: 18, status: 'Çukurlar dolduruluyor (Priority-Flood)...' });
 
   const filledDem = new Float32Array(condInput);
   const visited = new Uint8Array(total);
@@ -206,7 +532,7 @@ function computePreprocess(
       }
       validCells++;
       let touchesEdgeOrNoData = x === 0 || x === width - 1 || y === 0 || y === height - 1;
-      if (!touchesEdgeOrNoData) {
+      if (!touchesEdgeOrNoData && waterMask[idx] !== 1) {
         for (let k = 0; k < 8; k++) {
           const ni = (y + DY[k]) * width + (x + DX[k]);
           if (!isValidElev(condInput[ni])) {
@@ -215,7 +541,7 @@ function computePreprocess(
           }
         }
       }
-      if (touchesEdgeOrNoData) {
+      if (touchesEdgeOrNoData || waterMask[idx] === 1) {
         visited[idx] = 1;
         isOutletBoundary[idx] = 1;
         heap.push(idx, condInput[idx]);
@@ -458,17 +784,20 @@ function computePreprocess(
     flowDir,
     flowAcc,
     slopePct,
+    waterMask,
     width,
     height,
     effectiveCellSizeM,
   };
 
-  const totalDrainageAreaKm2 = (validCells * effectiveCellSizeM * effectiveCellSizeM) / 1e6;
+  const landValidCells = Math.max(0, validCells - seaCellCount);
+  const totalDrainageAreaKm2 = (landValidCells * effectiveCellSizeM * effectiveCellSizeM) / 1e6;
 
   self.postMessage({
     type: 'preprocess_complete',
     flowAcc,
     filledDem,
+    waterBodies,
     summary: {
       width,
       height,
@@ -478,6 +807,9 @@ function computePreprocess(
       maxFlowAccCells,
       effectiveCellSizeM,
       totalDrainageAreaKm2,
+      seaCellCount,
+      lakeCellCount,
+      waterBodyCount: waterBodies.length,
     },
   });
 }
@@ -498,15 +830,15 @@ function d8DirToNeighborOffset(code: number): number {
 
 function extractStreamPolylines(thresholdCells: number): Array<[number, number][]> {
   if (!cachedState) return [];
-  const { flowDir, flowAcc, width, height } = cachedState;
+  const { flowDir, flowAcc, waterMask, width, height } = cachedState;
   const total = width * height;
 
-  // Find stream head cells: stream cells that have NO upstream stream neighbor
+  // Find stream head cells: land stream cells that have NO upstream stream neighbor
   const isStream = new Uint8Array(total);
   const hasUpstreamStream = new Uint8Array(total);
 
   for (let i = 0; i < total; i++) {
-    if (flowAcc[i] >= thresholdCells) {
+    if (waterMask[i] !== 1 && flowAcc[i] >= thresholdCells) {
       isStream[i] = 1;
     }
   }
@@ -548,6 +880,11 @@ function extractStreamPolylines(thresholdCells: number): Array<[number, number][
       const ny = cy + DY[k];
       if (nx < 0 || nx >= width || ny < 0 || ny >= height) break;
       const ni = ny * width + nx;
+      if (waterMask[ni] === 1) {
+        // Connect cleanly to the sea shoreline pixel and terminate
+        line.push([nx + 0.5, ny + 0.5]);
+        break;
+      }
       if (!isStream[ni]) break;
       cur = ni;
     }
@@ -664,7 +1001,7 @@ function traceMaskPolygons(
       let prevCoord: [number, number] | null = null;
       let guard = 0;
 
-      while (guard++ < 500000) {
+      while (guard++ < 2000000) {
         const nextList = edges.get(curKey);
         if (!nextList || nextList.length === 0) break;
 
@@ -772,7 +1109,7 @@ function classifyWatershedStreams(
   if (!cachedState) {
     return { mainStreamsGrid: [], tributaryStreamsGrid: [] };
   }
-  const { flowDir, flowAcc, width, height } = cachedState;
+  const { flowDir, flowAcc, waterMask, width, height } = cachedState;
   const total = width * height;
 
   const outletAcc = flowAcc[outletIdx] || 1;
@@ -783,7 +1120,7 @@ function classifyWatershedStreams(
 
   const isWsStream = new Uint8Array(total);
   for (let i = 0; i < total; i++) {
-    if (mask[i] === 1 && flowAcc[i] >= effThresh) {
+    if (mask[i] === 1 && waterMask[i] !== 1 && flowAcc[i] >= effThresh) {
       isWsStream[i] = 1;
     }
   }
@@ -950,7 +1287,7 @@ function analyzeSingleWatershedFromOutlet(
   clickedY?: number
 ) {
   if (!cachedState) return null;
-  const { rawDem, filledDem, flowDir, slopePct, width, height, effectiveCellSizeM } = cachedState;
+  const { rawDem, filledDem, flowDir, slopePct, waterMask, width, height, effectiveCellSizeM } = cachedState;
   const total = width * height;
 
   const mask = new Uint8Array(total);
@@ -1029,7 +1366,7 @@ function analyzeSingleWatershedFromOutlet(
       const ny = y + DY[revK];
       if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
       const ni = ny * width + nx;
-      if (mask[ni]) continue;
+      if (mask[ni] || waterMask[ni] === 1) continue;
 
       mask[ni] = 1;
       distToOutletM[ni] = distToOutletM[idx] + STEP_DIST[revK] * effectiveCellSizeM;
@@ -1162,7 +1499,7 @@ self.onmessage = function (e: MessageEvent) {
 
     if (msg.type === 'trace_watershed') {
       if (!cachedState) throw new Error('Ön işleme verisi bulunamadı.');
-      const { rawDem, flowDir, flowAcc, width, height, effectiveCellSizeM } = cachedState;
+      const { rawDem, flowDir, flowAcc, waterMask, width, height, effectiveCellSizeM } = cachedState;
       const cx = Math.max(0, Math.min(width - 1, Math.floor(msg.clickX)));
       const cy = Math.max(0, Math.min(height - 1, Math.floor(msg.clickY)));
 
@@ -1170,10 +1507,10 @@ self.onmessage = function (e: MessageEvent) {
         throw new Error('Seçilen nokta DEM geçerli veri alanı dışında (NoData).');
       }
 
-      // Snap Pour Point within radius
+      // Snap Pour Point within radius, avoiding open sea cells without river inflow
       const radiusCells = Math.max(0, Math.round(msg.snapRadiusM / effectiveCellSizeM));
       let bestIdx = cy * width + cx;
-      let bestAcc = flowAcc[bestIdx];
+      let bestAcc = waterMask[bestIdx] === 1 && flowAcc[bestIdx] <= 1 ? -1 : flowAcc[bestIdx];
 
       for (let dy = -radiusCells; dy <= radiusCells; dy++) {
         for (let dx = -radiusCells; dx <= radiusCells; dx++) {
@@ -1183,11 +1520,18 @@ self.onmessage = function (e: MessageEvent) {
           if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
           const ni = ny * width + nx;
           if (!isValidElev(rawDem[ni])) continue;
+          if (waterMask[ni] === 1 && flowAcc[ni] <= 1) continue;
           if (flowAcc[ni] > bestAcc) {
             bestAcc = flowAcc[ni];
             bestIdx = ni;
           }
         }
+      }
+
+      if (bestAcc < 0 || (waterMask[bestIdx] === 1 && flowAcc[bestIdx] <= 1)) {
+        throw new Error(
+          'Seçilen nokta deniz yüzeyi üzerinde. Lütfen kara üzerindeki bir akarsuyu ya da kıyı çıkış noktasını seçin.'
+        );
       }
 
       const { childMask } = buildReverseAdjacency(flowDir, width, height);
@@ -1214,7 +1558,7 @@ self.onmessage = function (e: MessageEvent) {
 
     if (msg.type === 'trace_basins') {
       if (!cachedState) throw new Error('Ön işleme verisi bulunamadı.');
-      const { rawDem, flowDir, flowAcc, width, height, effectiveCellSizeM } = cachedState;
+      const { rawDem, flowDir, flowAcc, waterMask, width, height, effectiveCellSizeM } = cachedState;
       const total = width * height;
       const thresh = Number(msg.thresholdCells) || 100;
       const { childMask } = buildReverseAdjacency(flowDir, width, height);
@@ -1230,7 +1574,7 @@ self.onmessage = function (e: MessageEvent) {
         const outletCounts = new Map<number, number>();
         let bestCount = 0;
         for (let i = 0; i < total; i++) {
-          if (polyMask[i] !== 1 || !isValidElev(rawDem[i])) continue;
+          if (polyMask[i] !== 1 || !isValidElev(rawDem[i]) || waterMask[i] === 1) continue;
           const outIdx = findOutletForCell(i, flowDir, width, height);
           const nextCount = (outletCounts.get(outIdx) || 0) + 1;
           outletCounts.set(outIdx, nextCount);
@@ -1243,7 +1587,7 @@ self.onmessage = function (e: MessageEvent) {
         const px = Math.max(0, Math.min(width - 1, Math.floor(studyPointGrid[0])));
         const py = Math.max(0, Math.min(height - 1, Math.floor(studyPointGrid[1])));
         const pIdx = py * width + px;
-        if (isValidElev(rawDem[pIdx])) {
+        if (isValidElev(rawDem[pIdx]) && (waterMask[pIdx] !== 1 || flowAcc[pIdx] > 1)) {
           dominantStudyOutlet = findOutletForCell(pIdx, flowDir, width, height);
         }
       } else if (studyLineGrid && studyLineGrid.length >= 2) {
@@ -1253,7 +1597,7 @@ self.onmessage = function (e: MessageEvent) {
           const px = Math.max(0, Math.min(width - 1, Math.floor(gx)));
           const py = Math.max(0, Math.min(height - 1, Math.floor(gy)));
           const pIdx = py * width + px;
-          if (!isValidElev(rawDem[pIdx])) continue;
+          if (!isValidElev(rawDem[pIdx]) || (waterMask[pIdx] === 1 && flowAcc[pIdx] <= 1)) continue;
           const outIdx = findOutletForCell(pIdx, flowDir, width, height);
           const nextCount = (outletCounts.get(outIdx) || 0) + 1;
           outletCounts.set(outIdx, nextCount);

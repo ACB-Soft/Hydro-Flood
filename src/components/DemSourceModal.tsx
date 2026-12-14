@@ -15,6 +15,7 @@ import {
   DemProviderId,
   DemVectorInputs,
   FetchedDemResult,
+  MAX_GRID_DIM,
   computeDemExtentFromVectors,
   estimateMetricGridDimensions,
   fetchOpenDemToGeoTIFF,
@@ -95,12 +96,6 @@ export const DemSourceModal: React.FC<DemSourceModalProps> = ({
     }
   }, [isOpen, initialExtentNoBuffer, currentCrs]);
 
-  useEffect(() => {
-    if (provider === 'fabdem-30m' && cellSizeMeters < 10) {
-      setCellSizeMeters(15);
-    }
-  }, [provider, cellSizeMeters]);
-
   const activeCrs = isCrsManuallyEdited ? selectedCrs : suggestedCrs;
 
   const gridPlan = useMemo(() => {
@@ -125,7 +120,7 @@ export const DemSourceModal: React.FC<DemSourceModalProps> = ({
     return exists ? metricDefaults : [suggestedCrs, ...metricDefaults];
   }, [suggestedCrs]);
 
-  const resolutionChoices = provider === 'fabdem-30m' ? [10, 15, 30, 50] : [5, 10, 15, 30, 50];
+  const resolutionChoices = [5, 10, 15, 30, 50];
 
   const handleFetch = async (overrideProvider?: DemProviderId) => {
     if (!extent) return;
@@ -377,7 +372,7 @@ export const DemSourceModal: React.FC<DemSourceModalProps> = ({
                     ))}
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Büyük alanlarda üst sınır (1024×1024 px) korunarak hücre boyutu otomatik dengelenir.
+                    Büyük alanlarda üst sınır ({MAX_GRID_DIM}×{MAX_GRID_DIM} px) korunarak hücre boyutu otomatik dengelenir.
                   </p>
                 </div>
 

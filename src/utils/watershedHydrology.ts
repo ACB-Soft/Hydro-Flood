@@ -49,6 +49,15 @@ export interface WatershedStats {
   snapDistanceM?: number;
 }
 
+export interface WaterBodyStats {
+  id: string;
+  kind: 'sea' | 'lake';
+  label: string;
+  areaKm2: number;
+  meanElevM: number;
+  polygonsWgs: [number, number][][];
+}
+
 export interface WatershedPreprocessSummary {
   width: number;
   height: number;
@@ -58,6 +67,9 @@ export interface WatershedPreprocessSummary {
   maxFlowAccCells: number;
   effectiveCellSizeM: number;
   totalDrainageAreaKm2: number;
+  seaCellCount?: number;
+  lakeCellCount?: number;
+  waterBodyCount?: number;
 }
 
 export interface RunoffRationalResult {
@@ -435,12 +447,21 @@ function hexToKmlColor(hex: string, alphaHex = 'ff'): string {
 export function buildWatershedKmlString(params: {
   watersheds: WatershedStats[];
   streamLinesWgs: [number, number][][];
+  waterBodies?: WaterBodyStats[];
   crsCode: string;
   rationalResult?: RunoffRationalResult | null;
   scsResult?: RunoffScsResult | null;
   activeWatershedId?: string | null;
 }): string {
-  const { watersheds, streamLinesWgs, crsCode, rationalResult, scsResult, activeWatershedId } = params;
+  const {
+    watersheds,
+    streamLinesWgs,
+    waterBodies = [],
+    crsCode,
+    rationalResult,
+    scsResult,
+    activeWatershedId,
+  } = params;
 
   const styles = watersheds
     .map((ws) => {
@@ -608,6 +629,41 @@ ${polyXml}
     })
     .join('\n');
 
+  const waterBodyPlacemarks = waterBodies
+    .filter((wb) => wb.polygonsWgs.length > 0)
+    .map((wb) => {
+      const styleId = wb.kind === 'sea' ? 'water_sea_style' : 'water_lake_style';
+      const polyXml = wb.polygonsWgs
+        .map((ring) => {
+          const closed = [...ring];
+          if (closed.length >= 3) {
+            const f = closed[0];
+            const l = closed[closed.length - 1];
+            if (f[0] !== l[0] || f[1] !== l[1]) closed.push(f);
+          }
+          const coordsStr = closed.map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`).join(' ');
+          return `        <Polygon>
+          <tessellate>1</tessellate>
+          <outerBoundaryIs>
+            <LinearRing>
+              <coordinates>${coordsStr}</coordinates>
+            </LinearRing>
+          </outerBoundaryIs>
+        </Polygon>`;
+        })
+        .join('\n');
+
+      return `      <Placemark>
+        <name>${escapeXml(wb.label)} (${wb.areaKm2.toFixed(2)} km2)</name>
+        <description>${escapeXml(`${wb.kind === 'sea' ? 'Deniz / Kıyı Suyu' : 'Göl / Büyük Su Kütlesi'}\nAlan: ${wb.areaKm2.toFixed(3)} km2\nOrtalama Kot: ${wb.meanElevM.toFixed(2)} m`)}</description>
+        <styleUrl>#${styleId}</styleUrl>
+        <MultiGeometry>
+${polyXml}
+        </MultiGeometry>
+      </Placemark>`;
+    })
+    .join('\n');
+
   return `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
   <Document>
@@ -629,6 +685,14 @@ ${polyXml}
     </Style>
     <Style id="pour_raw_style">
       <IconStyle><color>ff00ffff</color><scale>0.85</scale></IconStyle>
+    </Style>
+    <Style id="water_sea_style">
+      <LineStyle><color>ffa16903</color><width>2</width></LineStyle>
+      <PolyStyle><color>66c78402</color></PolyStyle>
+    </Style>
+    <Style id="water_lake_style">
+      <LineStyle><color>ffb29108</color><width>2</width></LineStyle>
+      <PolyStyle><color>66d4b606</color></PolyStyle>
     </Style>
 ${styles}
     <Folder>
@@ -657,7 +721,15 @@ ${longestPathPlacemarks}
     <Folder>
       <name>4. Çıkış Noktaları</name>
 ${pourPointPlacemarks}
-    </Folder>
+    </Folder>${
+      waterBodyPlacemarks
+        ? `
+    <Folder>
+      <name>5. Tespit Edilen Su Kütleleri (Deniz / Göl)</name>
+${waterBodyPlacemarks}
+    </Folder>`
+        : ''
+    }
   </Document>
 </kml>`;
 }
