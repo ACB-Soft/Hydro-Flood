@@ -16,6 +16,7 @@ import About from './components/About';
 import DXFAnalysis, { CADLayer } from './components/DXFAnalysis';
 import DEMGenerator from './components/DEMGenerator';
 import OneDAnalysis from './components/OneDAnalysis';
+import WatershedAnalysis from './components/WatershedAnalysis';
 import { MapAutoCenter, MapClickHandler } from './components/MapHelpers';
 import Footer from './components/Footer';
 import Header from './components/Header';
@@ -67,7 +68,7 @@ const MANNING_PRESETS = [
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'static-analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'hydrodynamic-analysis'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'static-analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'hydrodynamic-analysis' | 'watershed-analysis'>('dashboard');
   const [dxfSubTab, setDxfSubTab] = useState<'viewer' | 'converter'>('viewer');
   const [cadSheets, setCadSheets] = useState<CADSheetEntry[]>([]);
   const [dxfData, setDxfData] = useState<any>(null);
@@ -2070,7 +2071,7 @@ ${floodPolygons.join('\n')}
       )}
 
       <main className={`flex-1 w-full max-w-[1920px] mx-auto px-2 sm:px-4 lg:px-6 flex flex-col min-h-0 ${
-        (activeTab === 'dxf-analysis' || activeTab === 'dem-generator' || activeTab === 'static-analysis' || activeTab === 'hydrodynamic-analysis') ? 'py-1 sm:py-2 overflow-hidden' : 'py-6 overflow-y-auto'
+        (activeTab === 'dxf-analysis' || activeTab === 'dem-generator' || activeTab === 'static-analysis' || activeTab === 'hydrodynamic-analysis' || activeTab === 'watershed-analysis') ? 'py-1 sm:py-2 overflow-hidden' : 'py-6 overflow-y-auto'
       }`}>
         <AnimatePresence mode="wait">
           {activeTab === 'dashboard' && (
@@ -2085,6 +2086,7 @@ ${floodPolygons.join('\n')}
               onOpenDXFAnalysis={() => setActiveTab('dxf-analysis')}
               onOpenDEMGenerator={() => setActiveTab('dem-generator')}
               onOpenHydrodynamicAnalysis={() => setActiveTab('hydrodynamic-analysis')}
+              onOpenWatershedAnalysis={() => setActiveTab('watershed-analysis')}
               isSimulating={isSimulating}
               progress={progress}
             />
@@ -2189,6 +2191,9 @@ ${floodPolygons.join('\n')}
           )}
           {activeTab === 'hydrodynamic-analysis' && (
             <OneDAnalysis onBackToDashboard={() => setActiveTab('dashboard')} />
+          )}
+          {activeTab === 'watershed-analysis' && (
+            <WatershedAnalysis />
           )}
         </AnimatePresence>
       </main>

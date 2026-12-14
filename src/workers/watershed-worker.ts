@@ -1,0 +1,1024 @@
+/**
+ * ArcMap Spatial Analyst (Hydrology) compatible Web Worker:
+ * 1. Optional KML Stream Burning into DEM
+ * 2. Priority-Flood (Barnes et al. 2014) Sink Filling + Flat Resolution
+ * 3. D8 Flow Direction (1, 2, 4, 8, 16, 32, 64, 128)
+ * 4. Linear-time Kahn Topological Flow Accumulation
+ * 5. Connected Stream Network Extraction
+ * 6. Snap Pour Point + Watershed Delineation + Basin Partitioning + Longest Flow Path + Boundary Tracing
+ */
+
+// ArcMap D8 Direction bitmask encoding (y increases downward = South)
+// East=1, SE=2, South=4, SW=8, West=16, NW=32, North=64, NE=128
+const DX = [1, 1, 0, -1, -1, -1, 0, 1];
+const DY = [0, 1, 1, 1, 0, -1, -1, -1];
+const D8_CODE = [1, 2, 4, 8, 16, 32, 64, 128];
+const STEP_DIST = [1, Math.SQRT2, 1, Math.SQRT2, 1, Math.SQRT2, 1, Math.SQRT2];
+
+const BASIN_PALETTE = [
+  '#059669',
+  '#2563eb',
+  '#d97706',
+  '#7c3aed',
+  '#db2777',
+  '#0891b2',
+  '#65a30d',
+  '#dc2626',
+  '#4f46e5',
+  '#0d9488',
+  '#ea580c',
+  '#9333ea',
+];
+
+interface CachedHydrologyState {
+  rawDem: Float32Array;
+  filledDem: Float32Array;
+  flowDir: Uint8Array;
+  flowAcc: Float32Array;
+  slopePct: Float32Array;
+  width: number;
+  height: number;
+  effectiveCellSizeM: number;
+}
+
+let cachedState: CachedHydrologyState | null = null;
+
+function isValidElev(val: number): boolean {
+  return !Number.isNaN(val) && Number.isFinite(val) && val > -9000 && val < 25000;
+}
+
+class ElevMinHeap {
+  private indices: Int32Array;
+  private values: Float32Array;
+  public size = 0;
+
+  constructor(capacity: number) {
+    this.indices = new Int32Array(capacity);
+    this.values = new Float32Array(capacity);
+  }
+
+  push(idx: number, val: number) {
+    let i = this.size++;
+    this.indices[i] = idx;
+    this.values[i] = val;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (this.values[parent] <= this.values[i]) break;
+      const tmpI = this.indices[parent];
+      const tmpV = this.values[parent];
+      this.indices[parent] = this.indices[i];
+      this.values[parent] = this.values[i];
+      this.indices[i] = tmpI;
+      this.values[i] = tmpV;
+      i = parent;
+    }
+  }
+
+  pop(): { idx: number; val: number } {
+    const idx = this.indices[0];
+    const val = this.values[0];
+    const last = --this.size;
+    if (last > 0) {
+      this.indices[0] = this.indices[last];
+      this.values[0] = this.values[last];
+      let i = 0;
+      while (true) {
+        const left = (i << 1) + 1;
+        const right = left + 1;
+        let smallest = i;
+        if (left < last && this.values[left] < this.values[smallest]) smallest = left;
+        if (right < last && this.values[right] < this.values[smallest]) smallest = right;
+        if (smallest === i) break;
+        const tmpI = this.indices[i];
+        const tmpV = this.values[i];
+        this.indices[i] = this.indices[smallest];
+        this.values[i] = this.values[smallest];
+        this.indices[smallest] = tmpI;
+        this.values[smallest] = tmpV;
+        i = smallest;
+      }
+    }
+    return { idx, val };
+  }
+}
+
+function burnStreamsIntoDem(
+  dem: Float32Array,
+  width: number,
+  height: number,
+  polylinesGrid: Array<[number, number][]>,
+  burnDepthM: number
+): Float32Array {
+  const out = new Float32Array(dem);
+  if (!polylinesGrid.length || burnDepthM <= 0) return out;
+
+  const burnedCore = new Uint8Array(width * height);
+  const burnedShoulder = new Uint8Array(width * height);
+
+  const markCell = (gx: number, gy: number) => {
+    if (gx < 0 || gx >= width || gy < 0 || gy >= height) return;
+    const idx = gy * width + gx;
+    if (!isValidElev(out[idx])) return;
+    burnedCore[idx] = 1;
+    for (let k = 0; k < 8; k++) {
+      const nx = gx + DX[k];
+      const ny = gy + DY[k];
+      if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
+        const ni = ny * width + nx;
+        if (isValidElev(out[ni])) burnedShoulder[ni] = 1;
+      }
+    }
+  };
+
+  for (const line of polylinesGrid) {
+    for (let i = 0; i < line.length - 1; i++) {
+      let x0 = Math.floor(line[i][0]);
+      let y0 = Math.floor(line[i][1]);
+      const x1 = Math.floor(line[i + 1][0]);
+      const y1 = Math.floor(line[i + 1][1]);
+
+      const dx = Math.abs(x1 - x0);
+      const dy = Math.abs(y1 - y0);
+      const sx = x0 < x1 ? 1 : -1;
+      const sy = y0 < y1 ? 1 : -1;
+      let err = dx - dy;
+
+      let guard = 0;
+      const maxSteps = width + height + 100;
+      while (guard++ < maxSteps) {
+        markCell(x0, y0);
+        if (x0 === x1 && y0 === y1) break;
+        const e2 = 2 * err;
+        if (e2 > -dy) {
+          err -= dy;
+          x0 += sx;
+        }
+        if (e2 < dx) {
+          err += dx;
+          y0 += sy;
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < out.length; i++) {
+    if (burnedCore[i]) {
+      out[i] -= burnDepthM;
+    } else if (burnedShoulder[i]) {
+      out[i] -= burnDepthM * 0.35;
+    }
+  }
+
+  return out;
+}
+
+function computePreprocess(
+  rawDem: Float32Array,
+  width: number,
+  height: number,
+  effectiveCellSizeM: number,
+  burnPolylinesGrid?: Array<[number, number][]>,
+  burnDepthM = 0
+) {
+  const total = width * height;
+  const condInput =
+    burnPolylinesGrid && burnPolylinesGrid.length > 0 && burnDepthM > 0
+      ? burnStreamsIntoDem(rawDem, width, height, burnPolylinesGrid, burnDepthM)
+      : rawDem;
+
+  self.postMessage({ type: 'progress', percent: 15, status: 'Çukurlar dolduruluyor (Priority-Flood)...' });
+
+  const filledDem = new Float32Array(condInput);
+  const visited = new Uint8Array(total);
+  const isOutletBoundary = new Uint8Array(total);
+  const heap = new ElevMinHeap(total);
+
+  let validCells = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      if (!isValidElev(condInput[idx])) {
+        visited[idx] = 1;
+        continue;
+      }
+      validCells++;
+      let touchesEdgeOrNoData = x === 0 || x === width - 1 || y === 0 || y === height - 1;
+      if (!touchesEdgeOrNoData) {
+        for (let k = 0; k < 8; k++) {
+          const ni = (y + DY[k]) * width + (x + DX[k]);
+          if (!isValidElev(condInput[ni])) {
+            touchesEdgeOrNoData = true;
+            break;
+          }
+        }
+      }
+      if (touchesEdgeOrNoData) {
+        visited[idx] = 1;
+        isOutletBoundary[idx] = 1;
+        heap.push(idx, condInput[idx]);
+      }
+    }
+  }
+
+  let sinkCellsFilled = 0;
+  // Priority-Flood: strictly guarantees every valid cell has a monotonic non-increasing path to an outlet
+  while (heap.size > 0) {
+    const { idx, val } = heap.pop();
+    const x = idx % width;
+    const y = (idx / width) | 0;
+
+    for (let k = 0; k < 8; k++) {
+      const nx = x + DX[k];
+      const ny = y + DY[k];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const ni = ny * width + nx;
+      if (visited[ni]) continue;
+      visited[ni] = 1;
+
+      const origVal = condInput[ni];
+      if (origVal < val) {
+        filledDem[ni] = val;
+        sinkCellsFilled++;
+        heap.push(ni, val);
+      } else {
+        heap.push(ni, origVal);
+      }
+    }
+  }
+
+  self.postMessage({ type: 'progress', percent: 45, status: 'Düz alanlar yönlendiriliyor...' });
+
+  // Flat resolution: BFS from flat exits (cells touching lower elevation or DEM boundary)
+  const distFromOutlet = new Int32Array(total).fill(-1);
+  const distFromHigher = new Int32Array(total).fill(0);
+  const queueA = new Int32Array(total);
+  const queueB = new Int32Array(total);
+  let qHead = 0;
+  let qTail = 0;
+  let flatCellsResolved = 0;
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const z = filledDem[idx];
+      if (!isValidElev(z)) continue;
+
+      let hasLower = false;
+      let hasEqual = false;
+      let hasHigher = false;
+
+      for (let k = 0; k < 8; k++) {
+        const nx = x + DX[k];
+        const ny = y + DY[k];
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const nz = filledDem[ny * width + nx];
+        if (!isValidElev(nz)) continue;
+        if (nz < z) hasLower = true;
+        else if (nz === z) hasEqual = true;
+        else hasHigher = true;
+      }
+
+      if (hasEqual && (hasLower || isOutletBoundary[idx])) {
+        distFromOutlet[idx] = 0;
+        queueA[qTail++] = idx;
+      }
+      if (hasEqual && !hasLower && hasHigher) {
+        distFromHigher[idx] = 1;
+      }
+    }
+  }
+
+  while (qHead < qTail) {
+    const idx = queueA[qHead++];
+    const z = filledDem[idx];
+    const d = distFromOutlet[idx];
+    const x = idx % width;
+    const y = (idx / width) | 0;
+
+    for (let k = 0; k < 8; k++) {
+      const nx = x + DX[k];
+      const ny = y + DY[k];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const ni = ny * width + nx;
+      if (distFromOutlet[ni] !== -1) continue;
+      if (filledDem[ni] === z && !isOutletBoundary[ni]) {
+        distFromOutlet[ni] = d + 1;
+        flatCellsResolved++;
+        queueA[qTail++] = ni;
+      }
+    }
+  }
+
+  // Secondary BFS from cells adjacent to higher terrain to center streams in flat valleys
+  let qBHead = 0;
+  let qBTail = 0;
+  let maxHighDist = 1;
+  for (let i = 0; i < total; i++) {
+    if (distFromHigher[i] === 1) {
+      queueB[qBTail++] = i;
+    }
+  }
+  while (qBHead < qBTail) {
+    const idx = queueB[qBHead++];
+    const z = filledDem[idx];
+    const d = distFromHigher[idx];
+    if (d > maxHighDist) maxHighDist = d;
+    const x = idx % width;
+    const y = (idx / width) | 0;
+
+    for (let k = 0; k < 8; k++) {
+      const nx = x + DX[k];
+      const ny = y + DY[k];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const ni = ny * width + nx;
+      if (distFromHigher[ni] === 0 && filledDem[ni] === z) {
+        distFromHigher[ni] = d + 1;
+        queueB[qBTail++] = ni;
+      }
+    }
+  }
+
+  const flatOrder = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    if (distFromOutlet[i] >= 0) {
+      flatOrder[i] = distFromOutlet[i] + 0.45 * (1 - distFromHigher[i] / (maxHighDist + 1));
+    }
+  }
+
+  self.postMessage({ type: 'progress', percent: 70, status: 'D8 Akış Yönü ve Birikimi hesaplanıyor...' });
+
+  const flowDir = new Uint8Array(total);
+  const targetIdxArr = new Int32Array(total).fill(-1);
+  const indegree = new Uint8Array(total);
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const z = filledDem[idx];
+      if (!isValidElev(z) || isOutletBoundary[idx]) {
+        flowDir[idx] = 0;
+        continue;
+      }
+
+      let bestK = -1;
+      let bestDrop = 0;
+      let bestFlatDrop = 0;
+
+      for (let k = 0; k < 8; k++) {
+        const nx = x + DX[k];
+        const ny = y + DY[k];
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const ni = ny * width + nx;
+        const nz = filledDem[ni];
+        if (!isValidElev(nz)) continue;
+
+        const drop = (z - nz) / STEP_DIST[k];
+        if (drop > bestDrop) {
+          bestDrop = drop;
+          bestK = k;
+        } else if (bestDrop === 0 && drop === 0 && distFromOutlet[idx] >= 0 && distFromOutlet[ni] >= 0) {
+          const fDrop = (flatOrder[idx] - flatOrder[ni]) / STEP_DIST[k];
+          if (fDrop > bestFlatDrop) {
+            bestFlatDrop = fDrop;
+            bestK = k;
+          }
+        }
+      }
+
+      if (bestK !== -1) {
+        const ni = (y + DY[bestK]) * width + (x + DX[bestK]);
+        flowDir[idx] = D8_CODE[bestK];
+        targetIdxArr[idx] = ni;
+        indegree[ni]++;
+      } else {
+        flowDir[idx] = 0;
+      }
+    }
+  }
+
+  // Kahn's topological sort for exact O(N) Flow Accumulation
+  const flowAcc = new Float32Array(total);
+  const kahnQueue = new Int32Array(total);
+  let kHead = 0;
+  let kTail = 0;
+
+  for (let i = 0; i < total; i++) {
+    if (isValidElev(filledDem[i])) {
+      flowAcc[i] = 1;
+      if (indegree[i] === 0) {
+        kahnQueue[kTail++] = i;
+      }
+    } else {
+      flowAcc[i] = 0;
+    }
+  }
+
+  let maxFlowAccCells = 0;
+  while (kHead < kTail) {
+    const idx = kahnQueue[kHead++];
+    if (flowAcc[idx] > maxFlowAccCells) maxFlowAccCells = flowAcc[idx];
+    const target = targetIdxArr[idx];
+    if (target >= 0) {
+      flowAcc[target] += flowAcc[idx];
+      indegree[target]--;
+      if (indegree[target] === 0) {
+        kahnQueue[kTail++] = target;
+      }
+    }
+  }
+
+  // Compute terrain slope % on rawDem (Horn 3x3) for basin mean slope metrics
+  const slopePct = new Float32Array(total);
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const i = y * width + x;
+      const cVal = rawDem[i];
+      if (!isValidElev(cVal)) continue;
+      const g = (ix: number) => (isValidElev(rawDem[ix]) ? rawDem[ix] : cVal);
+      const a = g((y - 1) * width + (x - 1));
+      const b = g((y - 1) * width + x);
+      const c = g((y - 1) * width + (x + 1));
+      const d = g(y * width + (x - 1));
+      const f = g(y * width + (x + 1));
+      const gg = g((y + 1) * width + (x - 1));
+      const h = g((y + 1) * width + x);
+      const k = g((y + 1) * width + (x + 1));
+      const dzdx = (c + 2 * f + k - (a + 2 * d + gg)) / (8 * effectiveCellSizeM);
+      const dzdy = (gg + 2 * h + k - (a + 2 * b + c)) / (8 * effectiveCellSizeM);
+      slopePct[i] = Math.sqrt(dzdx * dzdx + dzdy * dzdy) * 100;
+    }
+  }
+
+  cachedState = {
+    rawDem,
+    filledDem,
+    flowDir,
+    flowAcc,
+    slopePct,
+    width,
+    height,
+    effectiveCellSizeM,
+  };
+
+  const totalDrainageAreaKm2 = (validCells * effectiveCellSizeM * effectiveCellSizeM) / 1e6;
+
+  self.postMessage({
+    type: 'preprocess_complete',
+    flowAcc,
+    filledDem,
+    summary: {
+      width,
+      height,
+      validCells,
+      sinkCellsFilled,
+      flatCellsResolved,
+      maxFlowAccCells,
+      effectiveCellSizeM,
+      totalDrainageAreaKm2,
+    },
+  });
+}
+
+function d8DirToNeighborOffset(code: number): number {
+  switch (code) {
+    case 1: return 0;
+    case 2: return 1;
+    case 4: return 2;
+    case 8: return 3;
+    case 16: return 4;
+    case 32: return 5;
+    case 64: return 6;
+    case 128: return 7;
+    default: return -1;
+  }
+}
+
+function extractStreamPolylines(thresholdCells: number): Array<[number, number][]> {
+  if (!cachedState) return [];
+  const { flowDir, flowAcc, width, height } = cachedState;
+  const total = width * height;
+
+  // Find stream head cells: stream cells that have NO upstream stream neighbor
+  const isStream = new Uint8Array(total);
+  const hasUpstreamStream = new Uint8Array(total);
+
+  for (let i = 0; i < total; i++) {
+    if (flowAcc[i] >= thresholdCells) {
+      isStream[i] = 1;
+    }
+  }
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!isStream[i]) continue;
+      const k = d8DirToNeighborOffset(flowDir[i]);
+      if (k >= 0) {
+        const ni = (y + DY[k]) * width + (x + DX[k]);
+        if (ni >= 0 && ni < total && isStream[ni]) {
+          hasUpstreamStream[ni] = 1;
+        }
+      }
+    }
+  }
+
+  const traced = new Uint8Array(total);
+  const polylines: Array<[number, number][]> = [];
+
+  for (let i = 0; i < total; i++) {
+    if (!isStream[i] || hasUpstreamStream[i] || traced[i]) continue;
+
+    const line: Array<[number, number]> = [];
+    let cur = i;
+    let guard = 0;
+    while (cur >= 0 && guard++ < width * height) {
+      const cx = cur % width;
+      const cy = (cur / width) | 0;
+      line.push([cx + 0.5, cy + 0.5]);
+
+      if (traced[cur]) break;
+      traced[cur] = 1;
+
+      const k = d8DirToNeighborOffset(flowDir[cur]);
+      if (k < 0) break;
+      const nx = cx + DX[k];
+      const ny = cy + DY[k];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) break;
+      const ni = ny * width + nx;
+      if (!isStream[ni]) break;
+      cur = ni;
+    }
+
+    if (line.length >= 2) {
+      polylines.push(simplifyGridPolyline(line, 0.5));
+    }
+  }
+
+  return polylines;
+}
+
+function simplifyGridPolyline(pts: Array<[number, number]>, tol: number): Array<[number, number]> {
+  if (pts.length <= 2) return pts;
+  const sqTol = tol * tol;
+
+  const sqSegDist = (p: [number, number], a: [number, number], b: [number, number]) => {
+    let x = a[0];
+    let y = a[1];
+    let dx = b[0] - x;
+    let dy = b[1] - y;
+    if (dx !== 0 || dy !== 0) {
+      const t = ((p[0] - x) * dx + (p[1] - y) * dy) / (dx * dx + dy * dy);
+      if (t > 1) {
+        x = b[0];
+        y = b[1];
+      } else if (t > 0) {
+        x += dx * t;
+        y += dy * t;
+      }
+    }
+    dx = p[0] - x;
+    dy = p[1] - y;
+    return dx * dx + dy * dy;
+  };
+
+  const keep = new Uint8Array(pts.length);
+  keep[0] = 1;
+  keep[pts.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, pts.length - 1]];
+
+  while (stack.length > 0) {
+    const [first, last] = stack.pop()!;
+    let maxSq = 0;
+    let idx = 0;
+    for (let i = first + 1; i < last; i++) {
+      const d = sqSegDist(pts[i], pts[first], pts[last]);
+      if (d > maxSq) {
+        maxSq = d;
+        idx = i;
+      }
+    }
+    if (maxSq > sqTol) {
+      keep[idx] = 1;
+      if (idx - first > 1) stack.push([first, idx]);
+      if (last - idx > 1) stack.push([idx, last]);
+    }
+  }
+
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (keep[i]) out.push(pts[i]);
+  }
+  return out;
+}
+
+/**
+ * Traces exact outer polygon rings from a binary mask using directed grid pixel edges.
+ */
+function traceMaskPolygons(
+  maskCheck: (x: number, y: number) => boolean,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+): Array<[number, number][]> {
+  // Map start corner key -> outgoing end corner keys
+  const edges = new Map<number, number[]>();
+  const stride = maxX - minX + 3;
+  const keyOf = (cx: number, cy: number) => (cy - minY) * stride + (cx - minX);
+  const coordOf = (key: number): [number, number] => {
+    const ry = (key / stride) | 0;
+    const rx = key - ry * stride;
+    return [rx + minX, ry + minY];
+  };
+
+  const addEdge = (x1: number, y1: number, x2: number, y2: number) => {
+    const k1 = keyOf(x1, y1);
+    const k2 = keyOf(x2, y2);
+    const list = edges.get(k1);
+    if (list) list.push(k2);
+    else edges.set(k1, [k2]);
+  };
+
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      if (!maskCheck(x, y)) continue;
+      if (!maskCheck(x, y - 1)) addEdge(x, y, x + 1, y);
+      if (!maskCheck(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1);
+      if (!maskCheck(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1);
+      if (!maskCheck(x - 1, y)) addEdge(x, y + 1, x, y);
+    }
+  }
+
+  const loops: Array<[number, number][]> = [];
+
+  for (const [startKey] of edges) {
+    while (true) {
+      const outs = edges.get(startKey);
+      if (!outs || outs.length === 0) break;
+
+      const loop: Array<[number, number]> = [];
+      let curKey = startKey;
+      let prevCoord: [number, number] | null = null;
+      let guard = 0;
+
+      while (guard++ < 500000) {
+        const nextList = edges.get(curKey);
+        if (!nextList || nextList.length === 0) break;
+
+        let nextKey: number;
+        if (nextList.length === 1 || !prevCoord) {
+          nextKey = nextList.pop()!;
+        } else {
+          // Turn right preference at touching diagonal corners so outer rings never self-cross
+          const [cx, cy] = coordOf(curKey);
+          const vx = cx - prevCoord[0];
+          const vy = cy - prevCoord[1];
+          let bestIdx = 0;
+          let bestTurn = -Infinity;
+          for (let i = 0; i < nextList.length; i++) {
+            const [nx, ny] = coordOf(nextList[i]);
+            const ux = nx - cx;
+            const uy = ny - cy;
+            const cross = vx * uy - vy * ux;
+            const dot = vx * ux + vy * uy;
+            const angleScore = cross !== 0 ? cross : dot;
+            if (angleScore > bestTurn) {
+              bestTurn = angleScore;
+              bestIdx = i;
+            }
+          }
+          nextKey = nextList.splice(bestIdx, 1)[0];
+        }
+
+        const c = coordOf(curKey);
+        loop.push(c);
+        prevCoord = c;
+        curKey = nextKey;
+        if (curKey === startKey) break;
+      }
+
+      if (loop.length >= 4) {
+        // Compute signed shoelace area (CW in grid y-down = positive outer boundary)
+        let signedArea = 0;
+        for (let i = 0; i < loop.length; i++) {
+          const [x1, y1] = loop[i];
+          const [x2, y2] = loop[(i + 1) % loop.length];
+          signedArea += x1 * y2 - x2 * y1;
+        }
+        // Keep outer polygons (positive signed area in clockwise y-down grid)
+        if (signedArea > 0) {
+          // Remove strictly collinear points first, then light smoothing
+          const nonCollinear: Array<[number, number]> = [];
+          for (let i = 0; i < loop.length; i++) {
+            const prev = loop[(i - 1 + loop.length) % loop.length];
+            const cur = loop[i];
+            const next = loop[(i + 1) % loop.length];
+            const dx1 = cur[0] - prev[0];
+            const dy1 = cur[1] - prev[1];
+            const dx2 = next[0] - cur[0];
+            const dy2 = next[1] - cur[1];
+            if (dx1 * dy2 !== dy1 * dx2) {
+              nonCollinear.push(cur);
+            }
+          }
+          const simplified =
+            nonCollinear.length > 6 ? simplifyGridPolyline([...nonCollinear, nonCollinear[0]], 0.75) : nonCollinear;
+          if (simplified.length >= 3) {
+            loops.push(simplified);
+          }
+        }
+      }
+    }
+  }
+
+  return loops;
+}
+
+function buildReverseAdjacency(flowDir: Uint8Array, width: number, height: number) {
+  const total = width * height;
+  const childCount = new Uint8Array(total);
+  const childMask = new Uint8Array(total); // Bit i (0..7) means neighbor k flows INTO this cell!
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const k = d8DirToNeighborOffset(flowDir[idx]);
+      if (k < 0) continue;
+      const nx = x + DX[k];
+      const ny = y + DY[k];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const ni = ny * width + nx;
+      // Store opposite direction bit on receiver ni: neighbor at (k+4)%8 flows into ni
+      const revK = (k + 4) & 7;
+      childMask[ni] |= 1 << revK;
+      childCount[ni]++;
+    }
+  }
+  return { childMask, childCount };
+}
+
+function analyzeSingleWatershedFromOutlet(
+  outletIdx: number,
+  childMask: Uint8Array,
+  id: string,
+  label: string,
+  color: string,
+  clickedX?: number,
+  clickedY?: number
+) {
+  if (!cachedState) return null;
+  const { rawDem, filledDem, flowDir, slopePct, width, height, effectiveCellSizeM } = cachedState;
+  const total = width * height;
+
+  const mask = new Uint8Array(total);
+  const distToOutletM = new Float32Array(total);
+  const queue = new Int32Array(total);
+  let qHead = 0;
+  let qTail = 0;
+
+  mask[outletIdx] = 1;
+  distToOutletM[outletIdx] = 0;
+  queue[qTail++] = outletIdx;
+
+  let minX = width;
+  let minY = height;
+  let maxX = 0;
+  let maxY = 0;
+  let cellCount = 0;
+  let minElevM = Infinity;
+  let maxElevM = -Infinity;
+  let sumElev = 0;
+  let sumSlope = 0;
+  let slopeCount = 0;
+  let touchesBoundary = false;
+
+  let maxPathDistM = 0;
+  let headCellIdx = outletIdx;
+
+  while (qHead < qTail) {
+    const idx = queue[qHead++];
+    const x = idx % width;
+    const y = (idx / width) | 0;
+
+    cellCount++;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+
+    const elev = rawDem[idx];
+    if (isValidElev(elev)) {
+      if (elev < minElevM) minElevM = elev;
+      if (elev > maxElevM) maxElevM = elev;
+      sumElev += elev;
+    }
+    if (slopePct[idx] > 0) {
+      sumSlope += slopePct[idx];
+      slopeCount++;
+    }
+
+    if (distToOutletM[idx] > maxPathDistM) {
+      maxPathDistM = distToOutletM[idx];
+      headCellIdx = idx;
+    }
+
+    // Check if watershed reaches DEM boundary or NoData void (excluding pour point itself)
+    if (idx !== outletIdx) {
+      if (x === 0 || x === width - 1 || y === 0 || y === height - 1) {
+        touchesBoundary = true;
+      } else {
+        for (let k = 0; k < 8; k++) {
+          const ni = (y + DY[k]) * width + (x + DX[k]);
+          if (!isValidElev(rawDem[ni])) {
+            touchesBoundary = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const cm = childMask[idx];
+    if (cm === 0) continue;
+
+    for (let revK = 0; revK < 8; revK++) {
+      if ((cm & (1 << revK)) === 0) continue;
+      const nx = x + DX[revK];
+      const ny = y + DY[revK];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const ni = ny * width + nx;
+      if (mask[ni]) continue;
+
+      mask[ni] = 1;
+      distToOutletM[ni] = distToOutletM[idx] + STEP_DIST[revK] * effectiveCellSizeM;
+      queue[qTail++] = ni;
+    }
+  }
+
+  // Trace longest flow path downstream from headCellIdx to outletIdx
+  const longestPathGrid: Array<[number, number]> = [];
+  let cur = headCellIdx;
+  let guard = 0;
+  while (cur >= 0 && guard++ < cellCount + 10) {
+    const cx = cur % width;
+    const cy = (cur / width) | 0;
+    longestPathGrid.push([cx + 0.5, cy + 0.5]);
+    if (cur === outletIdx) break;
+    const k = d8DirToNeighborOffset(flowDir[cur]);
+    if (k < 0) break;
+    const nx = cx + DX[k];
+    const ny = cy + DY[k];
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) break;
+    cur = ny * width + nx;
+  }
+
+  const polygonsGrid = traceMaskPolygons(
+    (x, y) => x >= 0 && x < width && y >= 0 && y < height && mask[y * width + x] === 1,
+    minX,
+    minY,
+    maxX,
+    maxY
+  );
+
+  const areaM2 = cellCount * effectiveCellSizeM * effectiveCellSizeM;
+  const pourElevM = isValidElev(rawDem[outletIdx]) ? rawDem[outletIdx] : filledDem[outletIdx];
+  const headElevM = isValidElev(rawDem[headCellIdx]) ? rawDem[headCellIdx] : filledDem[headCellIdx];
+  const longestPathM = Math.max(effectiveCellSizeM, maxPathDistM);
+  const elevationDropM = Math.max(0, headElevM - pourElevM);
+
+  const snapX = outletIdx % width;
+  const snapY = (outletIdx / width) | 0;
+  const snapDistanceM =
+    clickedX !== undefined && clickedY !== undefined
+      ? Math.hypot(snapX - clickedX, snapY - clickedY) * effectiveCellSizeM
+      : undefined;
+
+  return {
+    id,
+    label,
+    color,
+    cellCount,
+    areaM2,
+    areaHa: areaM2 / 10000,
+    areaKm2: areaM2 / 1e6,
+    minElevM: minElevM === Infinity ? 0 : minElevM,
+    maxElevM: maxElevM === -Infinity ? 0 : maxElevM,
+    meanElevM: cellCount > 0 ? sumElev / cellCount : 0,
+    meanSlopePct: slopeCount > 0 ? sumSlope / slopeCount : 0,
+    pourElevM,
+    longestPathM,
+    elevationDropM,
+    thalwegSlopeRatio: elevationDropM / longestPathM,
+    thalwegSlopePct: (elevationDropM / longestPathM) * 100,
+    touchesBoundary,
+    polygonsGrid,
+    longestPathGrid: simplifyGridPolyline(longestPathGrid, 0.4),
+    pourGrid: [snapX + 0.5, snapY + 0.5] as [number, number],
+    clickedGrid: clickedX !== undefined && clickedY !== undefined ? ([clickedX + 0.5, clickedY + 0.5] as [number, number]) : undefined,
+    snapDistanceM,
+  };
+}
+
+self.onmessage = function (e: MessageEvent) {
+  const msg = e.data;
+  try {
+    if (msg.type === 'preprocess') {
+      computePreprocess(
+        msg.dem,
+        msg.width,
+        msg.height,
+        msg.effectiveCellSizeM,
+        msg.burnPolylinesGrid,
+        msg.burnDepthM
+      );
+      return;
+    }
+
+    if (msg.type === 'extract_streams') {
+      const streamPolylinesGrid = extractStreamPolylines(msg.thresholdCells);
+      self.postMessage({ type: 'streams_extracted', streamPolylinesGrid });
+      return;
+    }
+
+    if (msg.type === 'trace_watershed') {
+      if (!cachedState) throw new Error('Ön işleme verisi bulunamadı.');
+      const { rawDem, flowDir, flowAcc, width, height, effectiveCellSizeM } = cachedState;
+      const cx = Math.max(0, Math.min(width - 1, Math.floor(msg.clickX)));
+      const cy = Math.max(0, Math.min(height - 1, Math.floor(msg.clickY)));
+
+      if (!isValidElev(rawDem[cy * width + cx])) {
+        throw new Error('Seçilen nokta DEM geçerli veri alanı dışında (NoData).');
+      }
+
+      // Snap Pour Point within radius
+      const radiusCells = Math.max(0, Math.round(msg.snapRadiusM / effectiveCellSizeM));
+      let bestIdx = cy * width + cx;
+      let bestAcc = flowAcc[bestIdx];
+
+      for (let dy = -radiusCells; dy <= radiusCells; dy++) {
+        for (let dx = -radiusCells; dx <= radiusCells; dx++) {
+          if (dx * dx + dy * dy > radiusCells * radiusCells) continue;
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+          const ni = ny * width + nx;
+          if (!isValidElev(rawDem[ni])) continue;
+          if (flowAcc[ni] > bestAcc) {
+            bestAcc = flowAcc[ni];
+            bestIdx = ni;
+          }
+        }
+      }
+
+      const { childMask } = buildReverseAdjacency(flowDir, width, height);
+      const watershed = analyzeSingleWatershedFromOutlet(
+        bestIdx,
+        childMask,
+        `ws_${Date.now()}`,
+        'Seçili Havza',
+        '#059669',
+        cx,
+        cy
+      );
+
+      self.postMessage({ type: 'watershed_traced', watershed });
+      return;
+    }
+
+    if (msg.type === 'trace_basins') {
+      if (!cachedState) throw new Error('Ön işleme verisi bulunamadı.');
+      const { rawDem, flowDir, flowAcc, width, height, effectiveCellSizeM } = cachedState;
+      const total = width * height;
+      const minAreaKm2 = Math.max(0, Number(msg.minAreaKm2) || 0.05);
+      const minCells = Math.max(4, Math.round((minAreaKm2 * 1e6) / (effectiveCellSizeM * effectiveCellSizeM)));
+
+      const outlets: Array<{ idx: number; acc: number }> = [];
+      for (let i = 0; i < total; i++) {
+        if (isValidElev(rawDem[i]) && flowDir[i] === 0 && flowAcc[i] >= minCells) {
+          outlets.push({ idx: i, acc: flowAcc[i] });
+        }
+      }
+
+      outlets.sort((a, b) => b.acc - a.acc);
+      const topOutlets = outlets.slice(0, 35);
+      const { childMask } = buildReverseAdjacency(flowDir, width, height);
+
+      const basins: any[] = [];
+      for (let idx = 0; idx < topOutlets.length; idx++) {
+        const res = analyzeSingleWatershedFromOutlet(
+          topOutlets[idx].idx,
+          childMask,
+          `basin_${idx + 1}`,
+          `Alt Havza ${idx + 1}`,
+          BASIN_PALETTE[idx % BASIN_PALETTE.length]
+        );
+        if (res && res.cellCount >= minCells) {
+          basins.push(res);
+        }
+      }
+
+      self.postMessage({ type: 'basins_traced', basins, totalOutletsFound: outlets.length });
+    }
+  } catch (err: any) {
+    self.postMessage({ type: 'error', error: err?.message || 'Havza hesaplama hatası.' });
+  }
+};

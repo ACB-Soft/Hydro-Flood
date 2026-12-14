@@ -2,8 +2,8 @@ import React from 'react';
 import { ChevronLeft } from 'lucide-react';
 
 interface HeaderProps {
-  activeTab: 'dashboard' | 'static-analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'hydrodynamic-analysis';
-  setActiveTab: (tab: 'dashboard' | 'static-analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'hydrodynamic-analysis') => void;
+  activeTab: 'dashboard' | 'static-analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'hydrodynamic-analysis' | 'watershed-analysis';
+  setActiveTab: (tab: 'dashboard' | 'static-analysis' | 'about' | 'settings' | 'dxf-analysis' | 'dem-generator' | 'hydrodynamic-analysis' | 'watershed-analysis') => void;
   currentStep: number;
   setCurrentStep: React.Dispatch<React.SetStateAction<number>>;
   isSimulating: boolean;
@@ -43,6 +43,8 @@ const Header: React.FC<HeaderProps> = ({
         return 'Sayısal Yükseklik Modeli (DEM) Üretici';
       case 'hydrodynamic-analysis':
         return 'Hidrodinamik Taşkın Analizi';
+      case 'watershed-analysis':
+        return 'Havza Analizleri';
       case 'static-analysis':
         if (currentStep === 5) {
           return 'Statik Taşkın Analizi Sonucu';
