@@ -69,9 +69,9 @@ export interface FetchedDemResult {
   warnings: string[];
 }
 
-const MAX_GRID_DIM = 512;
+const MAX_GRID_DIM = 1024;
 const MIN_GRID_DIM = 16;
-const MAX_AREA_KM2 = 2500;
+const MAX_AREA_KM2 = 10000;
 const BLOCK_SIZE = 16;
 
 function isPointInsideTurkey(lat: number, lon: number): boolean {
@@ -424,7 +424,7 @@ async function fetchFabdemSampleGrid(
     }
   }
 
-  if (neededTiles.length > 6) {
+  if (neededTiles.length > 9) {
     throw new Error(
       `Seçilen çalışma alanı çok fazla FABDEM karosuna (${neededTiles.length} adet 1°×1° karo) yayılıyor. Lütfen tampon mesafesini veya inceleme alanını küçültün.`
     );
@@ -606,7 +606,7 @@ function chooseAwsZoom(extent: DemExtentSummary): {
   tileCount: number;
   nativePxMeters: number;
 } {
-  for (let z = 15; z >= 11; z--) {
+  for (let z = 15; z >= 9; z--) {
     const nw = lonLatToTileXY(extent.bufferedMinLon, extent.bufferedMaxLat, z);
     const se = lonLatToTileXY(extent.bufferedMaxLon, extent.bufferedMinLat, z);
     const txMin = Math.min(nw.x, se.x);
@@ -614,7 +614,7 @@ function chooseAwsZoom(extent: DemExtentSummary): {
     const tyMin = Math.min(nw.y, se.y);
     const tyMax = Math.max(nw.y, se.y);
     const count = (txMax - txMin + 1) * (tyMax - tyMin + 1);
-    if (count <= 25 || z === 11) {
+    if (count <= 36 || z === 9) {
       const nativePxMeters =
         (156543.03392 * Math.cos((extent.centerLat * Math.PI) / 180)) / Math.pow(2, z);
       return {
@@ -628,17 +628,17 @@ function chooseAwsZoom(extent: DemExtentSummary): {
       };
     }
   }
-  const nw = lonLatToTileXY(extent.bufferedMinLon, extent.bufferedMaxLat, 11);
-  const se = lonLatToTileXY(extent.bufferedMaxLon, extent.bufferedMinLat, 11);
+  const nw = lonLatToTileXY(extent.bufferedMinLon, extent.bufferedMaxLat, 9);
+  const se = lonLatToTileXY(extent.bufferedMaxLon, extent.bufferedMinLat, 9);
   return {
-    zoom: 11,
+    zoom: 9,
     txMin: Math.min(nw.x, se.x),
     txMax: Math.max(nw.x, se.x),
     tyMin: Math.min(nw.y, se.y),
     tyMax: Math.max(nw.y, se.y),
     tileCount: (Math.abs(se.x - nw.x) + 1) * (Math.abs(se.y - nw.y) + 1),
     nativePxMeters:
-      (156543.03392 * Math.cos((extent.centerLat * Math.PI) / 180)) / Math.pow(2, 11),
+      (156543.03392 * Math.cos((extent.centerLat * Math.PI) / 180)) / Math.pow(2, 9),
   };
 }
 
@@ -685,7 +685,7 @@ async function fetchAwsTerrariumGrid(
   const selection = chooseAwsZoom(extent);
   const { zoom, txMin, txMax, tyMin, tyMax, tileCount, nativePxMeters } = selection;
 
-  if (tileCount > 64) {
+  if (tileCount > 120) {
     throw new Error(
       `Seçilen alan çok büyük (${tileCount} kutucuk). Lütfen inceleme alanını veya tampon mesafesini küçültün.`
     );

@@ -30,7 +30,11 @@ interface DemSourceModalProps {
   onApplyDem: (file: File, crs: CRSItem, result: FetchedDemResult) => void;
 }
 
-const BUFFER_OPTIONS = [200, 500, 1000, 2000] as const;
+const BUFFER_OPTIONS = [500, 1000, 2000, 5000, 10000, 15000, 25000] as const;
+
+function formatBufferLabel(meters: number): string {
+  return meters >= 1000 ? `${meters / 1000} km` : `${meters} m`;
+}
 
 export const DemSourceModal: React.FC<DemSourceModalProps> = ({
   isOpen,
@@ -121,7 +125,7 @@ export const DemSourceModal: React.FC<DemSourceModalProps> = ({
     return exists ? metricDefaults : [suggestedCrs, ...metricDefaults];
   }, [suggestedCrs]);
 
-  const resolutionChoices = provider === 'fabdem-30m' ? [10, 15, 30] : [5, 10, 15, 30];
+  const resolutionChoices = provider === 'fabdem-30m' ? [10, 15, 30, 50] : [5, 10, 15, 30, 50];
 
   const handleFetch = async (overrideProvider?: DemProviderId) => {
     if (!extent) return;
@@ -226,7 +230,7 @@ export const DemSourceModal: React.FC<DemSourceModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px] font-medium text-slate-600 mr-1 whitespace-nowrap">
                       Dış Tampon:
                     </span>
@@ -244,9 +248,26 @@ export const DemSourceModal: React.FC<DemSourceModalProps> = ({
                             : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
                         }`}
                       >
-                        {buf} m
+                        {formatBufferLabel(buf)}
                       </button>
                     ))}
+                    <div className="flex items-center gap-1 ml-1">
+                      <input
+                        type="number"
+                        min={100}
+                        max={40000}
+                        step={500}
+                        value={bufferMeters}
+                        onChange={(e) => {
+                          const val = Math.min(40000, Math.max(100, Number(e.target.value) || 500));
+                          setBufferMeters(val);
+                          setFetchedResult(null);
+                        }}
+                        aria-label="Özel dış tampon mesafesi (metre)"
+                        className="w-20 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-mono tabular-nums font-semibold text-slate-900 text-right focus:outline-none focus:ring-1 focus:ring-cyan-700"
+                      />
+                      <span className="text-[11px] font-mono text-slate-500">m</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -308,7 +329,7 @@ export const DemSourceModal: React.FC<DemSourceModalProps> = ({
                         AWS Terrain Tiles (Terrarium)
                       </span>
                       <span className="text-[11px] font-mono tabular-nums font-semibold text-slate-700 whitespace-nowrap">
-                        z12–z15 Mozaik
+                        z9–z15 Mozaik
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-600 leading-relaxed">
@@ -356,7 +377,7 @@ export const DemSourceModal: React.FC<DemSourceModalProps> = ({
                     ))}
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Büyük alanlarda üst sınır (512×512 px) korunarak hücre boyutu otomatik dengelenir.
+                    Büyük alanlarda üst sınır (1024×1024 px) korunarak hücre boyutu otomatik dengelenir.
                   </p>
                 </div>
 
