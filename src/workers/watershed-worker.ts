@@ -39,6 +39,9 @@ interface CachedHydrologyState {
   width: number;
   height: number;
   effectiveCellSizeM: number;
+  activeMask?: Uint8Array | null;
+  activeOutletIdx?: number;
+  activeChildMask?: Uint8Array | null;
 }
 
 let cachedState: CachedHydrologyState | null = null;
@@ -757,12 +760,192 @@ function buildReverseAdjacency(flowDir: Uint8Array, width: number, height: numbe
   return { childMask, childCount };
 }
 
+function classifyWatershedStreams(
+  mask: Uint8Array,
+  outletIdx: number,
+  childMask: Uint8Array,
+  thresholdCells: number
+): {
+  mainStreamsGrid: Array<[number, number][]>;
+  tributaryStreamsGrid: Array<[number, number][]>;
+} {
+  if (!cachedState) {
+    return { mainStreamsGrid: [], tributaryStreamsGrid: [] };
+  }
+  const { flowDir, flowAcc, width, height } = cachedState;
+  const total = width * height;
+
+  const outletAcc = flowAcc[outletIdx] || 1;
+  const effThresh =
+    thresholdCells > outletAcc * 0.45
+      ? Math.max(3, Math.floor(outletAcc * 0.12))
+      : Math.max(2, thresholdCells);
+
+  const isWsStream = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    if (mask[i] === 1 && flowAcc[i] >= effThresh) {
+      isWsStream[i] = 1;
+    }
+  }
+  isWsStream[outletIdx] = 1;
+
+  // 1. Trace Main Stem (Ana Dere) upstream from outlet picking highest flowAcc child at each confluence
+  const isMainStem = new Uint8Array(total);
+  const mainPtsReversed: Array<[number, number]> = [];
+  let cur = outletIdx;
+  let guard = 0;
+
+  while (cur >= 0 && guard++ < total) {
+    isMainStem[cur] = 1;
+    const cx = cur % width;
+    const cy = (cur / width) | 0;
+    mainPtsReversed.push([cx + 0.5, cy + 0.5]);
+
+    const cm = childMask[cur];
+    let bestChild = -1;
+    let bestAcc = -1;
+
+    for (let revK = 0; revK < 8; revK++) {
+      if ((cm & (1 << revK)) === 0) continue;
+      const nx = cx + DX[revK];
+      const ny = cy + DY[revK];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const ni = ny * width + nx;
+      if (isWsStream[ni] && !isMainStem[ni] && flowAcc[ni] > bestAcc) {
+        bestAcc = flowAcc[ni];
+        bestChild = ni;
+      }
+    }
+
+    if (bestChild < 0) break;
+    cur = bestChild;
+  }
+
+  const mainPts = mainPtsReversed.reverse();
+  const mainStreamsGrid: Array<[number, number][]> =
+    mainPts.length >= 2 ? [simplifyGridPolyline(mainPts, 0.35)] : [];
+
+  // 2. Trace Tributaries (Yan Dereler) strictly inside watershed and connecting to Ana Dere
+  const isTrib = new Uint8Array(total);
+  const hasUpstreamTrib = new Uint8Array(total);
+
+  for (let i = 0; i < total; i++) {
+    if (isWsStream[i] === 1 && isMainStem[i] === 0) {
+      isTrib[i] = 1;
+    }
+  }
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!isTrib[i]) continue;
+      const k = d8DirToNeighborOffset(flowDir[i]);
+      if (k >= 0) {
+        const ni = (y + DY[k]) * width + (x + DX[k]);
+        if (ni >= 0 && ni < total && isTrib[ni]) {
+          hasUpstreamTrib[ni] = 1;
+        }
+      }
+    }
+  }
+
+  const tracedTrib = new Uint8Array(total);
+  const tributaryStreamsGrid: Array<[number, number][]> = [];
+
+  for (let i = 0; i < total; i++) {
+    if (!isTrib[i] || hasUpstreamTrib[i] || tracedTrib[i]) continue;
+
+    const line: Array<[number, number]> = [];
+    let tCur = i;
+    let tGuard = 0;
+    while (tCur >= 0 && tGuard++ < total) {
+      const cx = tCur % width;
+      const cy = (tCur / width) | 0;
+      line.push([cx + 0.5, cy + 0.5]);
+
+      if (isMainStem[tCur] || tracedTrib[tCur]) break;
+      tracedTrib[tCur] = 1;
+
+      const k = d8DirToNeighborOffset(flowDir[tCur]);
+      if (k < 0) break;
+      const nx = cx + DX[k];
+      const ny = cy + DY[k];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) break;
+      const ni = ny * width + nx;
+      if (!mask[ni] || !isWsStream[ni]) break;
+      tCur = ni;
+    }
+
+    if (line.length >= 2) {
+      tributaryStreamsGrid.push(simplifyGridPolyline(line, 0.35));
+    }
+  }
+
+  return { mainStreamsGrid, tributaryStreamsGrid };
+}
+
+function rasterizePolygonGrid(width: number, height: number, polygon: Array<[number, number]>): Uint8Array {
+  const mask = new Uint8Array(width * height);
+  if (polygon.length < 3) return mask;
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < polygon.length; i++) {
+    if (polygon[i][1] < minY) minY = polygon[i][1];
+    if (polygon[i][1] > maxY) maxY = polygon[i][1];
+  }
+
+  const startY = Math.max(0, Math.floor(minY));
+  const endY = Math.min(height - 1, Math.ceil(maxY));
+  const numEdges = polygon.length;
+
+  for (let y = startY; y <= endY; y++) {
+    const py = y + 0.5;
+    const intersections: number[] = [];
+    for (let i = 0; i < numEdges; i++) {
+      const [x1, y1] = polygon[i];
+      const [x2, y2] = polygon[(i + 1) % numEdges];
+      if ((y1 <= py && y2 > py) || (y2 <= py && y1 > py)) {
+        intersections.push(x1 + ((py - y1) * (x2 - x1)) / (y2 - y1));
+      }
+    }
+    intersections.sort((a, b) => a - b);
+    for (let j = 0; j < intersections.length - 1; j += 2) {
+      const xStart = Math.max(0, Math.floor(intersections[j]));
+      const xEnd = Math.min(width - 1, Math.floor(intersections[j + 1]));
+      for (let x = xStart; x <= xEnd; x++) {
+        mask[y * width + x] = 1;
+      }
+    }
+  }
+
+  return mask;
+}
+
+function findOutletForCell(idx: number, flowDir: Uint8Array, width: number, height: number): number {
+  let cur = idx;
+  let guard = 0;
+  const maxSteps = width * height;
+  while (guard++ < maxSteps) {
+    const k = d8DirToNeighborOffset(flowDir[cur]);
+    if (k < 0) return cur;
+    const cx = cur % width;
+    const cy = (cur / width) | 0;
+    const nx = cx + DX[k];
+    const ny = cy + DY[k];
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) return cur;
+    cur = ny * width + nx;
+  }
+  return cur;
+}
+
 function analyzeSingleWatershedFromOutlet(
   outletIdx: number,
   childMask: Uint8Array,
   id: string,
   label: string,
   color: string,
+  thresholdCells = 100,
   clickedX?: number,
   clickedY?: number
 ) {
@@ -892,29 +1075,45 @@ function analyzeSingleWatershedFromOutlet(
       ? Math.hypot(snapX - clickedX, snapY - clickedY) * effectiveCellSizeM
       : undefined;
 
+  const { mainStreamsGrid, tributaryStreamsGrid } = classifyWatershedStreams(
+    mask,
+    outletIdx,
+    childMask,
+    thresholdCells
+  );
+
   return {
-    id,
-    label,
-    color,
-    cellCount,
-    areaM2,
-    areaHa: areaM2 / 10000,
-    areaKm2: areaM2 / 1e6,
-    minElevM: minElevM === Infinity ? 0 : minElevM,
-    maxElevM: maxElevM === -Infinity ? 0 : maxElevM,
-    meanElevM: cellCount > 0 ? sumElev / cellCount : 0,
-    meanSlopePct: slopeCount > 0 ? sumSlope / slopeCount : 0,
-    pourElevM,
-    longestPathM,
-    elevationDropM,
-    thalwegSlopeRatio: elevationDropM / longestPathM,
-    thalwegSlopePct: (elevationDropM / longestPathM) * 100,
-    touchesBoundary,
-    polygonsGrid,
-    longestPathGrid: simplifyGridPolyline(longestPathGrid, 0.4),
-    pourGrid: [snapX + 0.5, snapY + 0.5] as [number, number],
-    clickedGrid: clickedX !== undefined && clickedY !== undefined ? ([clickedX + 0.5, clickedY + 0.5] as [number, number]) : undefined,
-    snapDistanceM,
+    mask,
+    outletIdx,
+    watershed: {
+      id,
+      label,
+      color,
+      cellCount,
+      areaM2,
+      areaHa: areaM2 / 10000,
+      areaKm2: areaM2 / 1e6,
+      minElevM: minElevM === Infinity ? 0 : minElevM,
+      maxElevM: maxElevM === -Infinity ? 0 : maxElevM,
+      meanElevM: cellCount > 0 ? sumElev / cellCount : 0,
+      meanSlopePct: slopeCount > 0 ? sumSlope / slopeCount : 0,
+      pourElevM,
+      longestPathM,
+      elevationDropM,
+      thalwegSlopeRatio: elevationDropM / longestPathM,
+      thalwegSlopePct: (elevationDropM / longestPathM) * 100,
+      touchesBoundary,
+      polygonsGrid,
+      longestPathGrid: simplifyGridPolyline(longestPathGrid, 0.4),
+      mainStreamsGrid,
+      tributaryStreamsGrid,
+      pourGrid: [snapX + 0.5, snapY + 0.5] as [number, number],
+      clickedGrid:
+        clickedX !== undefined && clickedY !== undefined
+          ? ([clickedX + 0.5, clickedY + 0.5] as [number, number])
+          : undefined,
+      snapDistanceM,
+    },
   };
 }
 
@@ -934,7 +1133,29 @@ self.onmessage = function (e: MessageEvent) {
     }
 
     if (msg.type === 'extract_streams') {
-      const streamPolylinesGrid = extractStreamPolylines(msg.thresholdCells);
+      const thresh = Number(msg.thresholdCells) || 100;
+      if (
+        cachedState &&
+        cachedState.activeMask &&
+        cachedState.activeChildMask &&
+        typeof cachedState.activeOutletIdx === 'number' &&
+        cachedState.activeOutletIdx >= 0
+      ) {
+        const { mainStreamsGrid, tributaryStreamsGrid } = classifyWatershedStreams(
+          cachedState.activeMask,
+          cachedState.activeOutletIdx,
+          cachedState.activeChildMask,
+          thresh
+        );
+        self.postMessage({
+          type: 'watershed_streams_extracted',
+          mainStreamsGrid,
+          tributaryStreamsGrid,
+        });
+        return;
+      }
+
+      const streamPolylinesGrid = extractStreamPolylines(thresh);
       self.postMessage({ type: 'streams_extracted', streamPolylinesGrid });
       return;
     }
@@ -970,17 +1191,24 @@ self.onmessage = function (e: MessageEvent) {
       }
 
       const { childMask } = buildReverseAdjacency(flowDir, width, height);
-      const watershed = analyzeSingleWatershedFromOutlet(
+      const result = analyzeSingleWatershedFromOutlet(
         bestIdx,
         childMask,
         `ws_${Date.now()}`,
         'Seçili Havza',
         '#059669',
+        Number(msg.thresholdCells) || 100,
         cx,
         cy
       );
 
-      self.postMessage({ type: 'watershed_traced', watershed });
+      if (result) {
+        cachedState.activeMask = result.mask;
+        cachedState.activeOutletIdx = result.outletIdx;
+        cachedState.activeChildMask = childMask;
+      }
+
+      self.postMessage({ type: 'watershed_traced', watershed: result?.watershed ?? null });
       return;
     }
 
@@ -988,6 +1216,77 @@ self.onmessage = function (e: MessageEvent) {
       if (!cachedState) throw new Error('Ön işleme verisi bulunamadı.');
       const { rawDem, flowDir, flowAcc, width, height, effectiveCellSizeM } = cachedState;
       const total = width * height;
+      const thresh = Number(msg.thresholdCells) || 100;
+      const { childMask } = buildReverseAdjacency(flowDir, width, height);
+
+      // If a Study Area polygon, river line, or point is supplied, isolate ONLY the watershed where the study area lies
+      const studyPolygonGrid: Array<[number, number]> | undefined = msg.studyPolygonGrid;
+      const studyLineGrid: Array<[number, number]> | undefined = msg.studyLineGrid;
+      const studyPointGrid: [number, number] | undefined = msg.studyPointGrid;
+
+      let dominantStudyOutlet = -1;
+      if (studyPolygonGrid && studyPolygonGrid.length >= 3) {
+        const polyMask = rasterizePolygonGrid(width, height, studyPolygonGrid);
+        const outletCounts = new Map<number, number>();
+        let bestCount = 0;
+        for (let i = 0; i < total; i++) {
+          if (polyMask[i] !== 1 || !isValidElev(rawDem[i])) continue;
+          const outIdx = findOutletForCell(i, flowDir, width, height);
+          const nextCount = (outletCounts.get(outIdx) || 0) + 1;
+          outletCounts.set(outIdx, nextCount);
+          if (nextCount > bestCount) {
+            bestCount = nextCount;
+            dominantStudyOutlet = outIdx;
+          }
+        }
+      } else if (studyPointGrid) {
+        const px = Math.max(0, Math.min(width - 1, Math.floor(studyPointGrid[0])));
+        const py = Math.max(0, Math.min(height - 1, Math.floor(studyPointGrid[1])));
+        const pIdx = py * width + px;
+        if (isValidElev(rawDem[pIdx])) {
+          dominantStudyOutlet = findOutletForCell(pIdx, flowDir, width, height);
+        }
+      } else if (studyLineGrid && studyLineGrid.length >= 2) {
+        const outletCounts = new Map<number, number>();
+        let bestCount = 0;
+        for (const [gx, gy] of studyLineGrid) {
+          const px = Math.max(0, Math.min(width - 1, Math.floor(gx)));
+          const py = Math.max(0, Math.min(height - 1, Math.floor(gy)));
+          const pIdx = py * width + px;
+          if (!isValidElev(rawDem[pIdx])) continue;
+          const outIdx = findOutletForCell(pIdx, flowDir, width, height);
+          const nextCount = (outletCounts.get(outIdx) || 0) + 1;
+          outletCounts.set(outIdx, nextCount);
+          if (nextCount > bestCount) {
+            bestCount = nextCount;
+            dominantStudyOutlet = outIdx;
+          }
+        }
+      }
+
+      if (dominantStudyOutlet >= 0) {
+        const res = analyzeSingleWatershedFromOutlet(
+          dominantStudyOutlet,
+          childMask,
+          `study_basin_${Date.now()}`,
+          'Çalışma Alanı Havzası',
+          '#059669',
+          thresh
+        );
+        if (res) {
+          cachedState.activeMask = res.mask;
+          cachedState.activeOutletIdx = res.outletIdx;
+          cachedState.activeChildMask = childMask;
+          self.postMessage({
+            type: 'basins_traced',
+            basins: [res.watershed],
+            totalOutletsFound: 1,
+            filteredByStudyArea: true,
+          });
+          return;
+        }
+      }
+
       const minAreaKm2 = Math.max(0, Number(msg.minAreaKm2) || 0.05);
       const minCells = Math.max(4, Math.round((minAreaKm2 * 1e6) / (effectiveCellSizeM * effectiveCellSizeM)));
 
@@ -1000,23 +1299,39 @@ self.onmessage = function (e: MessageEvent) {
 
       outlets.sort((a, b) => b.acc - a.acc);
       const topOutlets = outlets.slice(0, 35);
-      const { childMask } = buildReverseAdjacency(flowDir, width, height);
 
       const basins: any[] = [];
+      let primaryMask: Uint8Array | null = null;
+      let primaryOutlet = -1;
+
       for (let idx = 0; idx < topOutlets.length; idx++) {
         const res = analyzeSingleWatershedFromOutlet(
           topOutlets[idx].idx,
           childMask,
           `basin_${idx + 1}`,
           `Alt Havza ${idx + 1}`,
-          BASIN_PALETTE[idx % BASIN_PALETTE.length]
+          BASIN_PALETTE[idx % BASIN_PALETTE.length],
+          thresh
         );
-        if (res && res.cellCount >= minCells) {
-          basins.push(res);
+        if (res && res.watershed.cellCount >= minCells) {
+          if (basins.length === 0) {
+            primaryMask = res.mask;
+            primaryOutlet = res.outletIdx;
+          }
+          basins.push(res.watershed);
         }
       }
 
-      self.postMessage({ type: 'basins_traced', basins, totalOutletsFound: outlets.length });
+      cachedState.activeMask = primaryMask;
+      cachedState.activeOutletIdx = primaryOutlet;
+      cachedState.activeChildMask = childMask;
+
+      self.postMessage({
+        type: 'basins_traced',
+        basins,
+        totalOutletsFound: outlets.length,
+        filteredByStudyArea: false,
+      });
     }
   } catch (err: any) {
     self.postMessage({ type: 'error', error: err?.message || 'Havza hesaplama hatası.' });

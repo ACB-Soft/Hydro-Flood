@@ -42,6 +42,8 @@ export interface WatershedStats {
   tc: TcMetrics;
   polygonsWgs: [number, number][][];
   longestPathWgs: [number, number][];
+  mainStreamsWgs?: [number, number][][];
+  tributaryStreamsWgs?: [number, number][][];
   pourPointWgs: [number, number];
   clickedPointWgs?: [number, number];
   snapDistanceM?: number;
@@ -514,7 +516,42 @@ ${polyXml}
     })
     .join('\n');
 
-  const streamPlacemarks = streamLinesWgs
+  const activeWs = watersheds.find((w) => w.id === activeWatershedId) || watersheds[0];
+  const mainLines = activeWs?.mainStreamsWgs ?? [];
+  const tribLines = activeWs?.tributaryStreamsWgs ?? [];
+  const hasClassifiedStreams = mainLines.length > 0 || tribLines.length > 0;
+
+  const mainStreamPlacemarks = mainLines
+    .filter((line) => line.length >= 2)
+    .map((line, idx) => {
+      const coordsStr = line.map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`).join(' ');
+      return `      <Placemark>
+        <name>Ana Dere ${mainLines.length > 1 ? idx + 1 : ''}</name>
+        <styleUrl>#main_stream_style</styleUrl>
+        <LineString>
+          <tessellate>1</tessellate>
+          <coordinates>${coordsStr}</coordinates>
+        </LineString>
+      </Placemark>`;
+    })
+    .join('\n');
+
+  const tribStreamPlacemarks = tribLines
+    .filter((line) => line.length >= 2)
+    .map((line, idx) => {
+      const coordsStr = line.map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`).join(' ');
+      return `      <Placemark>
+        <name>Yan Dere ${idx + 1}</name>
+        <styleUrl>#trib_stream_style</styleUrl>
+        <LineString>
+          <tessellate>1</tessellate>
+          <coordinates>${coordsStr}</coordinates>
+        </LineString>
+      </Placemark>`;
+    })
+    .join('\n');
+
+  const streamPlacemarks = (!hasClassifiedStreams ? streamLinesWgs : [])
     .filter((line) => line.length >= 2)
     .map((line, idx) => {
       const coordsStr = line.map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`).join(' ');
@@ -578,6 +615,12 @@ ${polyXml}
     <Style id="stream_style">
       <LineStyle><color>ffff9900</color><width>2.5</width></LineStyle>
     </Style>
+    <Style id="main_stream_style">
+      <LineStyle><color>ffeb6325</color><width>4</width></LineStyle>
+    </Style>
+    <Style id="trib_stream_style">
+      <LineStyle><color>ff0b9ef5</color><width>2.5</width></LineStyle>
+    </Style>
     <Style id="lfp_style">
       <LineStyle><color>ff0066ff</color><width>3.5</width></LineStyle>
     </Style>
@@ -592,10 +635,21 @@ ${styles}
       <name>1. Havza Sınırları</name>
 ${basinPlacemarks}
     </Folder>
+${
+  hasClassifiedStreams
+    ? `    <Folder>
+      <name>2A. Ana Dere</name>
+${mainStreamPlacemarks}
+    </Folder>
     <Folder>
+      <name>2B. Yan Dereler</name>
+${tribStreamPlacemarks}
+    </Folder>`
+    : `    <Folder>
       <name>2. Otomatik Dere Ağı</name>
 ${streamPlacemarks}
-    </Folder>
+    </Folder>`
+}
     <Folder>
       <name>3. En Uzun Akış Yolları</name>
 ${longestPathPlacemarks}

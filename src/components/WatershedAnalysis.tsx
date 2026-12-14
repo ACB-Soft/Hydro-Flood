@@ -57,40 +57,58 @@ import {
   gridCoordToWgs84,
   wgs84ToGridCoord,
 } from '../utils/watershedHydrology';
-import { MapAutoCenter, MapClickHandler } from './MapHelpers';
+import { MapAutoCenter, MapClickHandler, MapResizeSync } from './MapHelpers';
 import { VectorDrawLayer, VectorDrawMode, VectorDrawToolbar } from './VectorDrawLayer';
 import DemSourceModal from './DemSourceModal';
 
-const BASEMAP_OPTIONS = [
+interface BasemapOption {
+  id: string;
+  label: string;
+  url: string;
+  attribution: string;
+  subdomains?: string[];
+  maxNativeZoom: number;
+}
+
+const BASEMAP_OPTIONS: BasemapOption[] = [
   {
     id: 'hybrid',
     label: 'Uydu Hibrit (Google)',
-    url: 'https://mt1.google.com/vt/lyrs=y&hl=tr&gl=TR&x={x}&y={y}&z={z}',
+    url: 'https://mt{s}.google.com/vt/lyrs=y&hl=tr&gl=TR&x={x}&y={y}&z={z}',
     attribution: '&copy; Google Maps',
+    subdomains: ['0', '1', '2', '3'],
+    maxNativeZoom: 19,
   },
   {
     id: 'satellite',
     label: 'Uydu Saf (Google)',
-    url: 'https://mt1.google.com/vt/lyrs=s&hl=tr&gl=TR&x={x}&y={y}&z={z}',
+    url: 'https://mt{s}.google.com/vt/lyrs=s&hl=tr&gl=TR&x={x}&y={y}&z={z}',
     attribution: '&copy; Google Maps',
+    subdomains: ['0', '1', '2', '3'],
+    maxNativeZoom: 19,
   },
   {
     id: 'esri',
     label: 'Esri World Imagery',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     attribution: '&copy; Esri',
+    maxNativeZoom: 18,
   },
   {
     id: 'topo',
     label: 'Topografik (OpenTopo)',
     url: 'https://{s}.tile.opentopomap.org/{z}/{y}/{x}.png',
     attribution: '&copy; OpenTopoMap',
+    subdomains: ['a', 'b', 'c'],
+    maxNativeZoom: 17,
   },
   {
     id: 'street',
     label: 'Standart Sokak (OSM)',
     url: 'https://{s}.tile.openstreetmap.org/{z}/{y}/{x}.png',
     attribution: '&copy; OpenStreetMap',
+    subdomains: ['a', 'b', 'c'],
+    maxNativeZoom: 19,
   },
 ];
 
@@ -231,7 +249,8 @@ const WatershedAnalysis: React.FC = () => {
   // Visual overlays
   const [hillshadeImage, setHillshadeImage] = useState<string | null>(null);
   const [flowAccImage, setFlowAccImage] = useState<string | null>(null);
-  const [rasterOverlayMode, setRasterOverlayMode] = useState<RasterOverlayMode>('hillshade');
+  const [rasterOverlayMode, setRasterOverlayMode] = useState<RasterOverlayMode>('off');
+  const [showLongestPath, setShowLongestPath] = useState<boolean>(false);
 
   // 3. Hydrological Preprocessing & Stream Network
   const workerRef = useRef<Worker | null>(null);
@@ -257,6 +276,8 @@ const WatershedAnalysis: React.FC = () => {
 
   const [watersheds, setWatersheds] = useState<WatershedStats[]>([]);
   const [activeWatershedId, setActiveWatershedId] = useState<string | null>(null);
+  const activeWatershedIdRef = useRef<string | null>(null);
+  activeWatershedIdRef.current = activeWatershedId;
   const [totalOutletsFound, setTotalOutletsFound] = useState<number | null>(null);
 
   // 5. Runoff Estimation Parameters
@@ -496,6 +517,15 @@ const WatershedAnalysis: React.FC = () => {
       gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code)
     );
 
+    const mainStreamsWgs: [number, number][][] = (raw.mainStreamsGrid || []).map((poly: [number, number][]) =>
+      poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
+    );
+
+    const tributaryStreamsWgs: [number, number][][] = (raw.tributaryStreamsGrid || []).map(
+      (poly: [number, number][]) =>
+        poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
+    );
+
     const pourPointWgs = gridCoordToWgs84(
       raw.pourGrid[0],
       raw.pourGrid[1],
@@ -540,6 +570,8 @@ const WatershedAnalysis: React.FC = () => {
       tc,
       polygonsWgs,
       longestPathWgs,
+      mainStreamsWgs,
+      tributaryStreamsWgs,
       pourPointWgs,
       clickedPointWgs,
       snapDistanceM: raw.snapDistanceM,
@@ -823,6 +855,25 @@ const WatershedAnalysis: React.FC = () => {
         return;
       }
 
+      if (msg.type === 'watershed_streams_extracted') {
+        const mainWgs: [number, number][][] = (msg.mainStreamsGrid || []).map(
+          (poly: [number, number][]) =>
+            poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
+        );
+        const tribWgs: [number, number][][] = (msg.tributaryStreamsGrid || []).map(
+          (poly: [number, number][]) =>
+            poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
+        );
+        setWatersheds((prev) =>
+          prev.map((ws, idx) =>
+            ws.id === activeWatershedIdRef.current || (activeWatershedIdRef.current === null && idx === 0)
+              ? { ...ws, mainStreamsWgs: mainWgs, tributaryStreamsWgs: tribWgs }
+              : ws
+          )
+        );
+        return;
+      }
+
       if (msg.type === 'watershed_traced') {
         setIsDelineating(false);
         setIsPickingOutletOnMap(false);
@@ -902,6 +953,7 @@ const WatershedAnalysis: React.FC = () => {
       clickX: gx,
       clickY: gy,
       snapRadiusM,
+      thresholdCells: streamThresholdCells,
     });
   };
 
@@ -910,9 +962,26 @@ const WatershedAnalysis: React.FC = () => {
     setWorkerError(null);
     setIsDelineating(true);
     setIsPickingOutletOnMap(false);
+
+    const studyPolygonGrid =
+      areaKml && areaKml.coords.length >= 3
+        ? areaKml.coords.map(([lat, lon]) => wgs84ToGridCoord(lat, lon, dem, selectedCRS.def, selectedCRS.code))
+        : undefined;
+    const studyLineGrid =
+      riverKml && riverKml.coords.length >= 2
+        ? riverKml.coords.map(([lat, lon]) => wgs84ToGridCoord(lat, lon, dem, selectedCRS.def, selectedCRS.code))
+        : undefined;
+    const studyPointGrid = sourceWgs
+      ? wgs84ToGridCoord(sourceWgs[0], sourceWgs[1], dem, selectedCRS.def, selectedCRS.code)
+      : undefined;
+
     workerRef.current.postMessage({
       type: 'trace_basins',
       minAreaKm2: minBasinAreaKm2,
+      thresholdCells: streamThresholdCells,
+      studyPolygonGrid,
+      studyLineGrid,
+      studyPointGrid,
     });
   };
 
@@ -936,8 +1005,9 @@ const WatershedAnalysis: React.FC = () => {
 
   const handleExportKml = () => {
     if (watersheds.length === 0 && streamLinesWgs.length === 0) return;
+    const exportWatersheds = activeWatershed ? [activeWatershed] : watersheds;
     const kml = buildWatershedKmlString({
-      watersheds,
+      watersheds: exportWatersheds,
       streamLinesWgs,
       crsCode: selectedCRS.code,
       rationalResult,
@@ -1485,7 +1555,11 @@ const WatershedAnalysis: React.FC = () => {
                   />
                   <div className="text-[10px] text-slate-500 flex justify-between font-mono tabular-nums">
                     <span>Sık Dere Ağı</span>
-                    <span>{streamLinesWgs.length} kol</span>
+                    <span>
+                      {activeWatershed
+                        ? `${activeWatershed.mainStreamsWgs?.length ? 1 : 0} ana + ${activeWatershed.tributaryStreamsWgs?.length ?? 0} yan kol`
+                        : `${streamLinesWgs.length} kol`}
+                    </span>
                     <span>Ana Akarsu</span>
                   </div>
                 </div>
@@ -1645,7 +1719,11 @@ const WatershedAnalysis: React.FC = () => {
                   className="w-full py-2 px-3 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Layers size={14} />
-                  <span>Tüm Alt Havzaları Çıkar</span>
+                  <span>
+                    {areaKml || riverKml || sourceWgs
+                      ? 'Çalışma Alanı Havzasını Çıkar'
+                      : 'Tüm Alt Havzaları Çıkar'}
+                  </span>
                 </button>
 
                 {watersheds.length > 0 && (
@@ -2016,11 +2094,22 @@ const WatershedAnalysis: React.FC = () => {
               <MapContainer
                 center={[39.0, 35.0]}
                 zoom={6}
+                maxZoom={22}
                 preferCanvas={true}
                 className="w-full h-full z-0"
               >
-                <TileLayer url={currentBasemap.url} attribution={currentBasemap.attribution} maxZoom={20} />
+                <TileLayer
+                  key={currentBasemap.id}
+                  url={currentBasemap.url}
+                  attribution={currentBasemap.attribution}
+                  subdomains={currentBasemap.subdomains ?? ['a', 'b', 'c']}
+                  maxNativeZoom={currentBasemap.maxNativeZoom}
+                  maxZoom={22}
+                  keepBuffer={6}
+                  updateWhenIdle={false}
+                />
 
+                <MapResizeSync />
                 {effectiveMapBounds && <MapAutoCenter bounds={effectiveMapBounds} />}
 
                 <MapClickHandler onMapClick={handleMapClick} />
@@ -2034,14 +2123,15 @@ const WatershedAnalysis: React.FC = () => {
 
                 {/* Raster Overlay (Hillshade or Flow Accumulation Log) */}
                 {wgs84Bounds && rasterOverlayMode === 'hillshade' && hillshadeImage && (
-                  <ImageOverlay url={hillshadeImage} bounds={wgs84Bounds} opacity={0.72} />
+                  <ImageOverlay url={hillshadeImage} bounds={wgs84Bounds} opacity={0.48} />
                 )}
                 {wgs84Bounds && rasterOverlayMode === 'flowacc' && flowAccImage && (
-                  <ImageOverlay url={flowAccImage} bounds={wgs84Bounds} opacity={0.85} />
+                  <ImageOverlay url={flowAccImage} bounds={wgs84Bounds} opacity={0.78} />
                 )}
 
-                {/* DEM Outer Boundary */}
-                {demBoundaryWgs &&
+                {/* DEM Outer Boundary (hidden once watershed is delineated so map stays clean) */}
+                {!activeWatershed &&
+                  demBoundaryWgs &&
                   demBoundaryWgs.map((ring, idx) => (
                     <Polyline
                       key={`dem-bnd-${idx}`}
@@ -2058,7 +2148,7 @@ const WatershedAnalysis: React.FC = () => {
                     pathOptions={{
                       color: '#10b981',
                       fillColor: '#10b981',
-                      fillOpacity: 0.08,
+                      fillOpacity: activeWatershed ? 0.04 : 0.08,
                       weight: 2,
                       dashArray: '6, 4',
                     }}
@@ -2066,8 +2156,8 @@ const WatershedAnalysis: React.FC = () => {
                   />
                 )}
 
-                {/* Stream Burning Input Polyline */}
-                {riverKml && riverKml.coords.length >= 2 && (
+                {/* Stream Burning Input Polyline (only visible when no watershed or burn enabled before trace) */}
+                {!activeWatershed && riverKml && riverKml.coords.length >= 2 && (
                   <Polyline
                     positions={riverKml.coords}
                     pathOptions={{
@@ -2079,53 +2169,85 @@ const WatershedAnalysis: React.FC = () => {
                   />
                 )}
 
-                {/* Extracted D8 Stream Network */}
-                {streamLinesWgs.map((line, idx) => (
-                  <Polyline
-                    key={`stream-${idx}`}
-                    positions={line}
-                    pathOptions={{ color: '#0284c7', weight: 2.2, opacity: 0.9 }}
-                    interactive={false}
-                  />
-                ))}
+                {/* Global D8 Stream Network (shown ONLY before watershed delineation) */}
+                {!activeWatershed &&
+                  streamLinesWgs.map((line, idx) => (
+                    <Polyline
+                      key={`stream-${idx}`}
+                      positions={line}
+                      pathOptions={{ color: '#0284c7', weight: 2.2, opacity: 0.9 }}
+                      interactive={false}
+                    />
+                  ))}
 
-                {/* Delineated Watershed / Sub-basin Polygons */}
-                {watersheds.map((ws) => {
-                  const isActive = activeWatershed?.id === ws.id;
-                  return ws.polygonsWgs.map((ring, rIdx) => (
+                {/* Active / Study Area Watershed Boundary ONLY */}
+                {activeWatershed &&
+                  activeWatershed.polygonsWgs.map((ring, rIdx) => (
                     <Polygon
-                      key={`ws-${ws.id}-${rIdx}`}
+                      key={`ws-${activeWatershed.id}-${rIdx}`}
                       positions={ring}
                       pathOptions={{
-                        color: ws.color,
-                        fillColor: ws.color,
-                        fillOpacity: isActive ? 0.34 : 0.16,
-                        weight: isActive ? 3 : 1.5,
-                      }}
-                      eventHandlers={{
-                        click: (e) => {
-                          L.DomEvent.stopPropagation(e);
-                          setActiveWatershedId(ws.id);
-                        },
+                        color: '#10b981',
+                        fillColor: '#10b981',
+                        fillOpacity: 0.16,
+                        weight: 3,
                       }}
                     >
                       <Tooltip sticky>
                         <div className="text-xs font-sans">
-                          <div className="font-bold">{ws.label}</div>
+                          <div className="font-bold">{activeWatershed.label}</div>
                           <div className="font-mono tabular-nums">
-                            {ws.areaKm2.toFixed(3)} km² · Kot: {ws.minElevM.toFixed(0)}–{ws.maxElevM.toFixed(0)} m
+                            {activeWatershed.areaKm2.toFixed(3)} km² · Kot:{' '}
+                            {activeWatershed.minElevM.toFixed(0)}–{activeWatershed.maxElevM.toFixed(0)} m
                           </div>
                         </div>
                       </Tooltip>
                     </Polygon>
-                  ));
-                })}
+                  ))}
 
-                {/* Longest Flow Path of Active Watershed */}
-                {activeWatershed && activeWatershed.longestPathWgs.length >= 2 && (
+                {/* Tributary Streams (Yan Dereler) inside Active Watershed — Amber/Gold */}
+                {activeWatershed?.tributaryStreamsWgs?.map((line, idx) => (
+                  <React.Fragment key={`trib-${activeWatershed.id}-${idx}`}>
+                    <Polyline
+                      positions={line}
+                      pathOptions={{ color: '#0f172a', weight: 4.5, opacity: 0.45 }}
+                      interactive={false}
+                    />
+                    <Polyline
+                      positions={line}
+                      pathOptions={{ color: '#f59e0b', weight: 2.6, opacity: 0.95 }}
+                    >
+                      <Tooltip sticky>
+                        <span className="text-xs font-semibold">Yan Dere #{idx + 1}</span>
+                      </Tooltip>
+                    </Polyline>
+                  </React.Fragment>
+                ))}
+
+                {/* Main Stem Stream (Ana Dere) inside Active Watershed — Cobalt Blue with White Halo */}
+                {activeWatershed?.mainStreamsWgs?.map((line, idx) => (
+                  <React.Fragment key={`main-${activeWatershed.id}-${idx}`}>
+                    <Polyline
+                      positions={line}
+                      pathOptions={{ color: '#ffffff', weight: 6.5, opacity: 0.85 }}
+                      interactive={false}
+                    />
+                    <Polyline
+                      positions={line}
+                      pathOptions={{ color: '#2563eb', weight: 4, opacity: 1 }}
+                    >
+                      <Tooltip sticky>
+                        <span className="text-xs font-bold text-blue-800">Ana Dere</span>
+                      </Tooltip>
+                    </Polyline>
+                  </React.Fragment>
+                ))}
+
+                {/* Optional Longest Flow Path of Active Watershed */}
+                {showLongestPath && activeWatershed && activeWatershed.longestPathWgs.length >= 2 && (
                   <Polyline
                     positions={activeWatershed.longestPathWgs}
-                    pathOptions={{ color: '#ea580c', weight: 3.5, opacity: 0.95 }}
+                    pathOptions={{ color: '#db2777', weight: 2.8, dashArray: '6, 5', opacity: 0.95 }}
                     interactive={false}
                   >
                     <Tooltip sticky>
@@ -2136,7 +2258,7 @@ const WatershedAnalysis: React.FC = () => {
                   </Polyline>
                 )}
 
-                {/* Selected raw location point (before or alongside snapped pour point) */}
+                {/* Selected raw location point */}
                 {sourceWgs && (
                   <CircleMarker
                     center={sourceWgs}
@@ -2154,37 +2276,69 @@ const WatershedAnalysis: React.FC = () => {
                   </CircleMarker>
                 )}
 
-                {/* Snapped Pour Points */}
-                {watersheds.map((ws) => (
+                {/* Snapped Pour Point of Active Watershed */}
+                {activeWatershed && (
                   <CircleMarker
-                    key={`pour-${ws.id}`}
-                    center={ws.pourPointWgs}
-                    radius={activeWatershed?.id === ws.id ? 7 : 5}
+                    key={`pour-${activeWatershed.id}`}
+                    center={activeWatershed.pourPointWgs}
+                    radius={7}
                     pathOptions={{
                       color: '#ffffff',
                       fillColor: '#dc2626',
                       fillOpacity: 1,
                       weight: 2,
                     }}
-                    eventHandlers={{
-                      click: (e) => {
-                        L.DomEvent.stopPropagation(e);
-                        setActiveWatershedId(ws.id);
-                      },
-                    }}
                   >
                     <Tooltip direction="top">
                       <div className="text-[11px]">
-                        <div className="font-bold">Çıkış Noktası ({ws.label})</div>
+                        <div className="font-bold">Çıkış Noktası ({activeWatershed.label})</div>
                         <div className="font-mono tabular-nums">
-                          Kot: {ws.pourElevM.toFixed(2)} m
-                          {ws.snapDistanceM !== undefined ? ` · Snap: ${ws.snapDistanceM.toFixed(1)} m` : ''}
+                          Kot: {activeWatershed.pourElevM.toFixed(2)} m
+                          {activeWatershed.snapDistanceM !== undefined
+                            ? ` · Snap: ${activeWatershed.snapDistanceM.toFixed(1)} m`
+                            : ''}
                         </div>
                       </div>
                     </Tooltip>
                   </CircleMarker>
-                ))}
+                )}
               </MapContainer>
+
+              {/* Map Legend Overlay for Delineated Watershed */}
+              {activeWatershed && (
+                <div className="absolute bottom-3 left-3 z-[1050] bg-white/95 backdrop-blur-sm border border-slate-300 rounded-xl shadow-lg px-3 py-2 text-[11px] space-y-1.5 max-w-[230px]">
+                  <div className="font-bold text-slate-900 border-b border-slate-200 pb-1">
+                    Harita Lejantı
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-4 h-2.5 rounded-xs border-2 border-emerald-500 bg-emerald-500/20 shrink-0" />
+                    <span className="text-slate-800 font-medium">Havza Sınırı</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-4 h-1.5 rounded-full bg-blue-600 ring-1 ring-slate-300 shrink-0" />
+                    <span className="text-slate-900 font-semibold">Ana Dere</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-4 h-1 rounded-full bg-amber-500 shrink-0" />
+                    <span className="text-slate-800 font-medium">
+                      Yan Dereler ({activeWatershed.tributaryStreamsWgs?.length ?? 0})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-red-600 border border-white ring-1 ring-slate-300 ml-0.5 mr-1 shrink-0" />
+                    <span className="text-slate-800 font-medium">Çıkış Noktası</span>
+                  </div>
+                  <label className="flex items-center gap-1.5 pt-1 border-t border-slate-200 cursor-pointer text-[10px] text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={showLongestPath}
+                      onChange={(e) => setShowLongestPath(e.target.checked)}
+                      className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
+                    />
+                    <span>En Uzun Akış Yolunu Göster</span>
+                  </label>
+                </div>
+              )}
             </div>
           ) : (
             /* HYDROGRAPH & MORPHOMETRY VIEW */
