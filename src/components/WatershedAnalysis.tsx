@@ -18,6 +18,7 @@ import {
   Mountain,
   PenTool,
   Play,
+  Plus,
   RefreshCw,
   Sliders,
   Trash2,
@@ -34,7 +35,8 @@ import {
 } from 'react-leaflet';
 import WatershedWorker from '../workers/watershed-worker?worker';
 import { CRSItem, CRS_LIST, ED50_TM3_CODES } from '../utils/crsList';
-import { streamGeoTiffFromFile } from '../utils/geoTiffStream';
+import { loadAndMergeDemFiles } from '../utils/demMosaic';
+import { buildGeoTIFFBuffer } from '../utils/demGenerator';
 import { reprojectCanvasToWgs84 } from '../utils/geoReproject';
 import { extractDemBoundaryPolygons } from '../utils/demBoundary';
 import {
@@ -142,77 +144,6 @@ function parseKmlCoordinates(xmlText: string): [number, number][] {
   }
 }
 
-function parseAsciiGridText(text: string): WatershedDEM {
-  const lines = text.split('\n');
-  let width = 0;
-  let height = 0;
-  let xll = 0;
-  let yll = 0;
-  let cellSize = 0;
-  let nodata = -9999;
-  let dataStartLine = 0;
-
-  for (let i = 0; i < Math.min(12, lines.length); i++) {
-    if (!lines[i]) continue;
-    const parts = lines[i].trim().split(/\s+/);
-    const key = parts[0].toLowerCase();
-    const val = parseFloat(parts[1]);
-
-    if (key === 'ncols') width = val;
-    else if (key === 'nrows') height = val;
-    else if (key === 'cellsize') cellSize = val;
-    else if (key === 'nodata_value') nodata = val;
-    else if (key === 'xllcorner') xll = val;
-    else if (key === 'yllcorner') yll = val;
-    else if (key === 'xllcenter') xll = val - (cellSize > 0 ? 0.5 * cellSize : 0);
-    else if (key === 'yllcenter') yll = val - (cellSize > 0 ? 0.5 * cellSize : 0);
-
-    if (
-      !Number.isNaN(val) &&
-      i > 0 &&
-      !['ncols', 'nrows', 'xllcorner', 'yllcorner', 'xllcenter', 'yllcenter', 'cellsize', 'nodata_value'].includes(key)
-    ) {
-      dataStartLine = i;
-      break;
-    }
-    if (i === 5) dataStartLine = 6;
-  }
-
-  if (width <= 1 || height <= 1 || cellSize <= 0) {
-    throw new Error('Geçersiz ESRI ASCII Grid (.asc) başlığı.');
-  }
-
-  const data = new Float32Array(width * height);
-  let min = Infinity;
-  let max = -Infinity;
-  let currentIdx = 0;
-
-  for (let i = dataStartLine; i < lines.length; i++) {
-    const rowValues = lines[i].trim().split(/\s+/);
-    for (const valStr of rowValues) {
-      if (!valStr) continue;
-      const val = parseFloat(valStr);
-      if (val !== nodata && !Number.isNaN(val) && val > -9000 && val < 25000) {
-        data[currentIdx] = val;
-        if (val < min) min = val;
-        if (val > max) max = val;
-      } else {
-        data[currentIdx] = NaN;
-      }
-      currentIdx++;
-      if (currentIdx >= width * height) break;
-    }
-    if (currentIdx >= width * height) break;
-  }
-
-  if (min === Infinity) {
-    min = 0;
-    max = 1;
-  }
-
-  return { data, width, height, min, max, xll, yll, cellSize };
-}
-
 function formatDurationMinutes(hours: number): string {
   const mins = hours * 60;
   if (mins >= 120) {
@@ -241,6 +172,9 @@ const WatershedAnalysis: React.FC = () => {
   // 2. DEM State & DemSourceModal
   const [dem, setDem] = useState<WatershedDEM | null>(null);
   const [demFileName, setDemFileName] = useState<string | null>(null);
+  const [demSourceFiles, setDemSourceFiles] = useState<File[]>([]);
+  const [mergedTileNames, setMergedTileNames] = useState<string[]>([]);
+  const [demDownsampledNotice, setDemDownsampledNotice] = useState<string | null>(null);
   const [isDemLoading, setIsDemLoading] = useState<boolean>(false);
   const [demUploadProgress, setDemUploadProgress] = useState<number>(0);
   const [demLoadingStatus, setDemLoadingStatus] = useState<string>('');
@@ -278,8 +212,6 @@ const WatershedAnalysis: React.FC = () => {
 
   const [watersheds, setWatersheds] = useState<WatershedStats[]>([]);
   const [activeWatershedId, setActiveWatershedId] = useState<string | null>(null);
-  const activeWatershedIdRef = useRef<string | null>(null);
-  activeWatershedIdRef.current = activeWatershedId;
   const [totalOutletsFound, setTotalOutletsFound] = useState<number | null>(null);
 
   // 5. Runoff Estimation Parameters
@@ -640,71 +572,121 @@ const WatershedAnalysis: React.FC = () => {
     setIsPickingOutletOnMap(false);
   };
 
-  // Load DEM from file (.tif/.tiff/.asc)
-  const loadDemFromFile = async (file: File, overrideCrs?: CRSItem) => {
+  // Load 1 or multiple DEM pafta files (.tif/.tiff/.asc)
+  const loadDemFiles = async (
+    files: File[],
+    options?: { overrideCrs?: CRSItem; append?: boolean }
+  ) => {
+    if (!files || files.length === 0) return;
+
+    const append = Boolean(options?.append);
+    let targetFiles: File[];
+    if (append && demSourceFiles.length > 0) {
+      const seen = new Set(demSourceFiles.map((f) => `${f.name}_${f.size}`));
+      const additions = files.filter((f) => !seen.has(`${f.name}_${f.size}`));
+      targetFiles = [...demSourceFiles, ...additions];
+      if (additions.length === 0) {
+        setDemError('Seçilen paftalar zaten yüklü DEM listesinde bulunuyor.');
+        return;
+      }
+    } else {
+      targetFiles = [...files];
+    }
+
     setDemError(null);
-    setDemFileName(file.name);
+    setDemDownsampledNotice(null);
     setIsDemLoading(true);
-    setDemUploadProgress(8);
-    setDemLoadingStatus('Dosya okunuyor...');
-    resetHydrologyState();
+    setDemUploadProgress(5);
+    setDemLoadingStatus(
+      targetFiles.length > 1
+        ? `${targetFiles.length} pafta hazırlanıyor...`
+        : 'Dosya okunuyor...'
+    );
 
     try {
-      const lower = file.name.toLowerCase();
-      let parsedDem: WatershedDEM;
+      const merged = await loadAndMergeDemFiles(targetFiles, (pct, msg) => {
+        setDemUploadProgress(pct);
+        setDemLoadingStatus(msg);
+      });
 
-      if (lower.endsWith('.tif') || lower.endsWith('.tiff')) {
-        const streamed = await streamGeoTiffFromFile(file, {
-          maxDim: 2560,
-          maxPixels: 2560 * 2560,
-          fallbackOrigin: { xll: 35.0, yll: 39.0, cellSize: 10 },
-          onProgress: (pct, msg) => {
-            setDemUploadProgress(pct);
-            setDemLoadingStatus(msg);
-          },
-        });
-        parsedDem = {
-          data: streamed.data,
-          width: streamed.width,
-          height: streamed.height,
-          min: streamed.min,
-          max: streamed.max,
-          xll: streamed.xll,
-          yll: streamed.yll,
-          cellSize: streamed.cellSize,
-        };
-      } else if (lower.endsWith('.asc')) {
-        setDemUploadProgress(35);
-        setDemLoadingStatus('ESRI ASCII Grid çözümleniyor...');
-        const text = await file.text();
-        parsedDem = parseAsciiGridText(text);
-      } else {
-        throw new Error('Desteklenmeyen DEM formatı. Lütfen .tif, .tiff veya .asc dosyası yükleyin.');
+      resetHydrologyState();
+
+      if (options?.overrideCrs) {
+        setSelectedCRS(options.overrideCrs);
       }
 
-      if (overrideCrs) {
-        setSelectedCRS(overrideCrs);
+      setDem(merged.dem);
+      setDemFileName(merged.mergedFileName);
+      setDemSourceFiles(targetFiles);
+      setMergedTileNames(merged.fileNames);
+
+      if (merged.wasDownsampled) {
+        const resLabel =
+          merged.dem.cellSize >= 0.05
+            ? `${merged.dem.cellSize.toFixed(1)} m`
+            : `${merged.dem.cellSize.toFixed(6)}°`;
+        setDemDownsampledNotice(
+          `Toplam alan 2560×2560 px sınırını aştığı için birleşik grid çözünürlüğü otomatik olarak ${resLabel} değerine uyarlandı.`
+        );
       }
 
-      setDem(parsedDem);
-      const totalValidApprox = parsedDem.width * parsedDem.height;
+      const totalValidApprox = merged.dem.width * merged.dem.height;
       const defaultThresh = Math.max(25, Math.min(2500, Math.round(totalValidApprox * 0.008)));
       setStreamThresholdCells(defaultThresh);
       setDemUploadProgress(100);
-      setDemLoadingStatus('DEM hazır');
+      setDemLoadingStatus(
+        merged.fileCount > 1 ? `${merged.fileCount} pafta birleştirildi` : 'DEM hazır'
+      );
       setMobileTab('map');
     } catch (err: any) {
-      setDemError(err?.message || 'DEM dosyası yüklenirken hata oluştu.');
+      setDemError(err?.message || 'DEM paftaları yüklenirken hata oluştu.');
     } finally {
       setIsDemLoading(false);
     }
   };
 
   const handleDemInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    await loadDemFromFile(file);
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
+    if (fileList.length === 0) return;
+    await loadDemFiles(fileList, { append: false });
+  };
+
+  const handleAppendDemInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (fileList.length === 0) return;
+    await loadDemFiles(fileList, { append: true });
+  };
+
+  const handleDownloadMergedGeoTiff = () => {
+    if (!dem) return;
+    const bottomUp = new Float32Array(dem.width * dem.height);
+    for (let tr = 0; tr < dem.height; tr++) {
+      const srcRow = tr * dem.width;
+      const dstRow = (dem.height - 1 - tr) * dem.width;
+      for (let c = 0; c < dem.width; c++) {
+        bottomUp[dstRow + c] = dem.data[srcRow + c];
+      }
+    }
+    const buffer = buildGeoTIFFBuffer({
+      cols: dem.width,
+      rows: dem.height,
+      cellSize: dem.cellSize,
+      minX: dem.xll,
+      minY: dem.yll,
+      grid: bottomUp,
+    });
+    const blob = new Blob([buffer], { type: 'image/tiff' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download =
+      mergedTileNames.length > 1
+        ? `birlesik_dem_${mergedTileNames.length}_pafta.tif`
+        : 'dem_export.tif';
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   // KML Uploads
@@ -872,20 +854,28 @@ const WatershedAnalysis: React.FC = () => {
       }
 
       if (msg.type === 'watershed_streams_extracted') {
-        const mainWgs: [number, number][][] = (msg.mainStreamsGrid || []).map(
-          (poly: [number, number][]) =>
-            poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
-        );
-        const tribWgs: [number, number][][] = (msg.tributaryStreamsGrid || []).map(
-          (poly: [number, number][]) =>
-            poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
-        );
+        const streamsById: Record<
+          string,
+          {
+            mainStreamsGrid: [number, number][][];
+            tributaryStreamsGrid: [number, number][][];
+          }
+        > = msg.streamsById || {};
+
         setWatersheds((prev) =>
-          prev.map((ws, idx) =>
-            ws.id === activeWatershedIdRef.current || (activeWatershedIdRef.current === null && idx === 0)
-              ? { ...ws, mainStreamsWgs: mainWgs, tributaryStreamsWgs: tribWgs }
-              : ws
-          )
+          prev.map((ws) => {
+            const entry = streamsById[ws.id];
+            if (!entry) return ws;
+            return {
+              ...ws,
+              mainStreamsWgs: (entry.mainStreamsGrid || []).map((poly) =>
+                poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
+              ),
+              tributaryStreamsWgs: (entry.tributaryStreamsGrid || []).map((poly) =>
+                poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
+              ),
+            };
+          })
         );
         return;
       }
@@ -1021,7 +1011,7 @@ const WatershedAnalysis: React.FC = () => {
 
   const handleExportKml = () => {
     if (watersheds.length === 0 && streamLinesWgs.length === 0 && waterBodies.length === 0) return;
-    const exportWatersheds = activeWatershed ? [activeWatershed] : watersheds;
+    const exportWatersheds = watersheds;
     const kml = buildWatershedKmlString({
       watersheds: exportWatersheds,
       streamLinesWgs,
@@ -1376,29 +1366,70 @@ const WatershedAnalysis: React.FC = () => {
                 </div>
               </div>
             ) : dem ? (
-              <div className="bg-emerald-50/70 border border-emerald-200 p-2.5 rounded-xl flex items-center justify-between gap-2">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-xs font-bold text-slate-900 truncate">{demFileName || 'DEM Matrisi'}</div>
-                  <div className="text-[10px] text-slate-600 font-mono tabular-nums">
-                    {dem.width}×{dem.height} px · {effectiveCellSizeM.toFixed(1)} m · {dem.min.toFixed(1)}–{dem.max.toFixed(1)} m
+              <div className="bg-emerald-50/70 border border-emerald-200 p-2.5 rounded-xl space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-bold text-slate-900 truncate">{demFileName || 'DEM Matrisi'}</div>
+                    <div className="text-[10px] text-slate-600 font-mono tabular-nums">
+                      {dem.width}×{dem.height} px · {effectiveCellSizeM.toFixed(1)} m · {dem.min.toFixed(1)}–{dem.max.toFixed(1)} m
+                    </div>
                   </div>
                 </div>
-                <label className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-800 rounded-lg text-[10px] font-bold cursor-pointer border border-slate-300 shrink-0">
-                  Değiştir
-                  <input type="file" accept=".tif,.tiff,.asc" onChange={handleDemInputChange} className="hidden" />
-                </label>
+
+                {mergedTileNames.length > 1 && (
+                  <div className="bg-white/80 border border-emerald-200/80 rounded-lg px-2 py-1.5 space-y-1">
+                    <div className="text-[10px] font-bold text-emerald-900">
+                      Birleştirilen Paftalar ({mergedTileNames.length})
+                    </div>
+                    <div className="text-[10px] text-slate-600 max-h-14 overflow-y-auto leading-snug break-all">
+                      {mergedTileNames.join(' · ')}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <label className="px-2 py-1 bg-cyan-700 hover:bg-cyan-800 text-white rounded-lg text-[10px] font-bold cursor-pointer flex items-center gap-1 transition-colors">
+                    <Plus size={11} />
+                    <span>Pafta Ekle</span>
+                    <input type="file" multiple accept=".tif,.tiff,.asc" onChange={handleAppendDemInputChange} className="hidden" />
+                  </label>
+                  <label className="px-2 py-1 bg-white hover:bg-slate-100 text-slate-800 rounded-lg text-[10px] font-bold cursor-pointer border border-slate-300 transition-colors">
+                    Değiştir
+                    <input type="file" multiple accept=".tif,.tiff,.asc" onChange={handleDemInputChange} className="hidden" />
+                  </label>
+                  {mergedTileNames.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadMergedGeoTiff}
+                      className="px-2 py-1 bg-white hover:bg-emerald-100 text-emerald-900 rounded-lg text-[10px] font-bold cursor-pointer border border-emerald-300 flex items-center gap-1 transition-colors ml-auto"
+                      title="Birleştirilmiş DEM verisini tek GeoTIFF olarak indir"
+                    >
+                      <Download size={10} />
+                      <span>Birleşik .tif</span>
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <label className="flex items-center justify-between gap-2 p-2.5 border border-dashed border-slate-300 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer bg-slate-50">
                 <div className="flex items-center gap-2 min-w-0">
                   <Download size={14} className="text-cyan-700 shrink-0" />
-                  <span className="font-bold text-xs text-slate-800 truncate">Bilgisayardan DEM Seç</span>
+                  <div className="min-w-0">
+                    <div className="font-bold text-xs text-slate-800 truncate">Bilgisayardan DEM / Pafta Seç</div>
+                    <div className="text-[10px] text-slate-500 truncate">Tek veya çoklu .tif, .tiff, .asc (pafta birleştirme)</div>
+                  </div>
                 </div>
                 <span className="px-2.5 py-0.5 bg-cyan-700 text-white rounded-lg text-[10px] font-bold shrink-0">
                   Gözat
                 </span>
-                <input type="file" accept=".tif,.tiff,.asc" onChange={handleDemInputChange} className="hidden" />
+                <input type="file" multiple accept=".tif,.tiff,.asc" onChange={handleDemInputChange} className="hidden" />
               </label>
+            )}
+
+            {demDownsampledNotice && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-2 text-[10px] text-amber-900 leading-snug">
+                {demDownsampledNotice}
+              </div>
             )}
 
             {demError && (
@@ -1594,8 +1625,8 @@ const WatershedAnalysis: React.FC = () => {
                   <div className="text-[10px] text-slate-500 flex justify-between font-mono tabular-nums">
                     <span>Sık Dere Ağı</span>
                     <span>
-                      {activeWatershed
-                        ? `${activeWatershed.mainStreamsWgs?.length ? 1 : 0} ana + ${activeWatershed.tributaryStreamsWgs?.length ?? 0} yan kol`
+                      {watersheds.length > 0
+                        ? `${watersheds.reduce((s, w) => s + (w.mainStreamsWgs?.length ?? 0), 0)} ana + ${watersheds.reduce((s, w) => s + (w.tributaryStreamsWgs?.length ?? 0), 0)} yan kol`
                         : `${streamLinesWgs.length} kol`}
                     </span>
                     <span>Ana Akarsu</span>
@@ -1757,11 +1788,7 @@ const WatershedAnalysis: React.FC = () => {
                   className="w-full py-2 px-3 bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Layers size={14} />
-                  <span>
-                    {areaKml || riverKml || sourceWgs
-                      ? 'Çalışma Alanı Havzasını Çıkar'
-                      : 'Tüm Alt Havzaları Çıkar'}
-                  </span>
+                  <span>Tüm Havzaları Çıkar</span>
                 </button>
 
                 {watersheds.length > 0 && (
@@ -2244,68 +2271,111 @@ const WatershedAnalysis: React.FC = () => {
                   ))
                 )}
 
-                {/* Active / Study Area Watershed Boundary ONLY */}
-                {activeWatershed &&
-                  activeWatershed.polygonsWgs.map((ring, rIdx) => (
+                {/* All Delineated Watershed Boundaries */}
+                {watersheds.map((ws) => {
+                  const isSelected = ws.id === activeWatershed?.id;
+                  const canSelect =
+                    vectorDrawMode === 'none' && !isPickingLocationPoint && !isPickingOutletOnMap;
+                  return ws.polygonsWgs.map((ring, rIdx) => (
                     <Polygon
-                      key={`ws-${activeWatershed.id}-${rIdx}`}
+                      key={`ws-${ws.id}-${rIdx}`}
                       positions={ring}
+                      interactive={canSelect}
+                      eventHandlers={
+                        canSelect
+                          ? {
+                              click: () => setActiveWatershedId(ws.id),
+                            }
+                          : undefined
+                      }
                       pathOptions={{
-                        color: '#10b981',
-                        fillColor: '#10b981',
-                        fillOpacity: 0.16,
-                        weight: 3,
+                        color: ws.color || '#10b981',
+                        fillColor: ws.color || '#10b981',
+                        fillOpacity: isSelected ? 0.22 : 0.11,
+                        weight: isSelected ? 3.2 : 1.8,
+                        opacity: isSelected ? 1 : 0.85,
                       }}
                     >
                       <Tooltip sticky>
                         <div className="text-xs font-sans">
-                          <div className="font-bold">{activeWatershed.label}</div>
+                          <div className="font-bold">
+                            {ws.label}
+                            {isSelected && watersheds.length > 1 ? ' (Seçili)' : ''}
+                          </div>
                           <div className="font-mono tabular-nums">
-                            {activeWatershed.areaKm2.toFixed(3)} km² · Kot:{' '}
-                            {activeWatershed.minElevM.toFixed(0)}–{activeWatershed.maxElevM.toFixed(0)} m
+                            {ws.areaKm2.toFixed(3)} km² · Kot:{' '}
+                            {ws.minElevM.toFixed(0)}–{ws.maxElevM.toFixed(0)} m
                           </div>
                         </div>
                       </Tooltip>
                     </Polygon>
-                  ))}
+                  ));
+                })}
 
-                {/* Tributary Streams (Yan Dereler) inside Active Watershed — Amber/Gold */}
-                {activeWatershed?.tributaryStreamsWgs?.map((line, idx) => (
-                  <React.Fragment key={`trib-${activeWatershed.id}-${idx}`}>
-                    <Polyline
-                      positions={line}
-                      pathOptions={{ color: '#0f172a', weight: 4.5, opacity: 0.45 }}
-                      interactive={false}
-                    />
-                    <Polyline
-                      positions={line}
-                      pathOptions={{ color: '#f59e0b', weight: 2.6, opacity: 0.95 }}
-                    >
-                      <Tooltip sticky>
-                        <span className="text-xs font-semibold">Yan Dere #{idx + 1}</span>
-                      </Tooltip>
-                    </Polyline>
-                  </React.Fragment>
-                ))}
+                {/* Tributary Streams (Yan Dereler) across All Watersheds — Amber/Gold */}
+                {watersheds.map((ws) => {
+                  const isSelected = ws.id === activeWatershed?.id;
+                  return ws.tributaryStreamsWgs?.map((line, idx) => (
+                    <React.Fragment key={`trib-${ws.id}-${idx}`}>
+                      <Polyline
+                        positions={line}
+                        pathOptions={{
+                          color: '#0f172a',
+                          weight: isSelected ? 4.5 : 3.4,
+                          opacity: isSelected ? 0.45 : 0.3,
+                        }}
+                        interactive={false}
+                      />
+                      <Polyline
+                        positions={line}
+                        pathOptions={{
+                          color: '#f59e0b',
+                          weight: isSelected ? 2.6 : 2.0,
+                          opacity: isSelected ? 0.95 : 0.82,
+                        }}
+                      >
+                        <Tooltip sticky>
+                          <span className="text-xs font-semibold">
+                            Yan Dere #{idx + 1}
+                            {watersheds.length > 1 ? ` (${ws.label})` : ''}
+                          </span>
+                        </Tooltip>
+                      </Polyline>
+                    </React.Fragment>
+                  ));
+                })}
 
-                {/* Main Stem Stream (Ana Dere) inside Active Watershed — Cobalt Blue with White Halo */}
-                {activeWatershed?.mainStreamsWgs?.map((line, idx) => (
-                  <React.Fragment key={`main-${activeWatershed.id}-${idx}`}>
-                    <Polyline
-                      positions={line}
-                      pathOptions={{ color: '#ffffff', weight: 6.5, opacity: 0.85 }}
-                      interactive={false}
-                    />
-                    <Polyline
-                      positions={line}
-                      pathOptions={{ color: '#2563eb', weight: 4, opacity: 1 }}
-                    >
-                      <Tooltip sticky>
-                        <span className="text-xs font-bold text-blue-800">Ana Dere</span>
-                      </Tooltip>
-                    </Polyline>
-                  </React.Fragment>
-                ))}
+                {/* Main Stem Streams (Ana Dere) across All Watersheds — Cobalt Blue with White Halo */}
+                {watersheds.map((ws) => {
+                  const isSelected = ws.id === activeWatershed?.id;
+                  return ws.mainStreamsWgs?.map((line, idx) => (
+                    <React.Fragment key={`main-${ws.id}-${idx}`}>
+                      <Polyline
+                        positions={line}
+                        pathOptions={{
+                          color: '#ffffff',
+                          weight: isSelected ? 6.5 : 5,
+                          opacity: isSelected ? 0.85 : 0.72,
+                        }}
+                        interactive={false}
+                      />
+                      <Polyline
+                        positions={line}
+                        pathOptions={{
+                          color: '#2563eb',
+                          weight: isSelected ? 4 : 3.1,
+                          opacity: isSelected ? 1 : 0.88,
+                        }}
+                      >
+                        <Tooltip sticky>
+                          <span className="text-xs font-bold text-blue-800">
+                            Ana Dere{watersheds.length > 1 ? ` (${ws.label})` : ''}
+                          </span>
+                        </Tooltip>
+                      </Polyline>
+                    </React.Fragment>
+                  ));
+                })}
 
                 {/* Optional Longest Flow Path of Active Watershed */}
                 {showLongestPath && activeWatershed && activeWatershed.longestPathWgs.length >= 2 && (
@@ -2340,45 +2410,62 @@ const WatershedAnalysis: React.FC = () => {
                   </CircleMarker>
                 )}
 
-                {/* Snapped Pour Point of Active Watershed */}
-                {activeWatershed && (
-                  <CircleMarker
-                    key={`pour-${activeWatershed.id}`}
-                    center={activeWatershed.pourPointWgs}
-                    radius={7}
-                    pathOptions={{
-                      color: '#ffffff',
-                      fillColor: '#dc2626',
-                      fillOpacity: 1,
-                      weight: 2,
-                    }}
-                  >
-                    <Tooltip direction="top">
-                      <div className="text-[11px]">
-                        <div className="font-bold">Çıkış Noktası ({activeWatershed.label})</div>
-                        <div className="font-mono tabular-nums">
-                          Kot: {activeWatershed.pourElevM.toFixed(2)} m
-                          {activeWatershed.snapDistanceM !== undefined
-                            ? ` · Snap: ${activeWatershed.snapDistanceM.toFixed(1)} m`
-                            : ''}
+                {/* Snapped Pour Points across All Watersheds */}
+                {watersheds.map((ws) => {
+                  const isSelected = ws.id === activeWatershed?.id;
+                  const canSelect =
+                    vectorDrawMode === 'none' && !isPickingLocationPoint && !isPickingOutletOnMap;
+                  return (
+                    <CircleMarker
+                      key={`pour-${ws.id}`}
+                      center={ws.pourPointWgs}
+                      radius={isSelected ? 7 : 5}
+                      interactive={canSelect}
+                      eventHandlers={
+                        canSelect
+                          ? {
+                              click: () => setActiveWatershedId(ws.id),
+                            }
+                          : undefined
+                      }
+                      pathOptions={{
+                        color: '#ffffff',
+                        fillColor: isSelected ? '#dc2626' : '#ea580c',
+                        fillOpacity: isSelected ? 1 : 0.85,
+                        weight: 2,
+                      }}
+                    >
+                      <Tooltip direction="top">
+                        <div className="text-[11px]">
+                          <div className="font-bold">Çıkış Noktası ({ws.label})</div>
+                          <div className="font-mono tabular-nums">
+                            Kot: {ws.pourElevM.toFixed(2)} m
+                            {ws.snapDistanceM !== undefined
+                              ? ` · Snap: ${ws.snapDistanceM.toFixed(1)} m`
+                              : ''}
+                          </div>
                         </div>
-                      </div>
-                    </Tooltip>
-                  </CircleMarker>
-                )}
+                      </Tooltip>
+                    </CircleMarker>
+                  );
+                })}
               </MapContainer>
 
-              {/* Map Legend Overlay for Delineated Watershed & Water Bodies */}
-              {(activeWatershed || waterBodies.length > 0) && (
+              {/* Map Legend Overlay for Delineated Watersheds & Water Bodies */}
+              {(watersheds.length > 0 || waterBodies.length > 0) && (
                 <div className="absolute bottom-3 left-3 z-[1050] bg-white/95 backdrop-blur-sm border border-slate-300 rounded-xl shadow-lg px-3 py-2 text-[11px] space-y-1.5 max-w-[235px]">
                   <div className="font-bold text-slate-900 border-b border-slate-200 pb-1">
                     Harita Lejantı
                   </div>
-                  {activeWatershed && (
+                  {watersheds.length > 0 && (
                     <>
                       <div className="flex items-center gap-2">
                         <span className="w-4 h-2.5 rounded-xs border-2 border-emerald-500 bg-emerald-500/20 shrink-0" />
-                        <span className="text-slate-800 font-medium">Havza Sınırı</span>
+                        <span className="text-slate-800 font-medium">
+                          {watersheds.length > 1
+                            ? `Havza Sınırları (${watersheds.length})`
+                            : 'Havza Sınırı'}
+                        </span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4 h-1.5 rounded-full bg-blue-600 ring-1 ring-slate-300 shrink-0" />
@@ -2387,12 +2474,19 @@ const WatershedAnalysis: React.FC = () => {
                       <div className="flex items-center gap-2">
                         <span className="w-4 h-1 rounded-full bg-amber-500 shrink-0" />
                         <span className="text-slate-800 font-medium">
-                          Yan Dereler ({activeWatershed.tributaryStreamsWgs?.length ?? 0})
+                          Yan Dereler (
+                          {watersheds.reduce(
+                            (sum, w) => sum + (w.tributaryStreamsWgs?.length ?? 0),
+                            0
+                          )}
+                          )
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-2.5 h-2.5 rounded-full bg-red-600 border border-white ring-1 ring-slate-300 ml-0.5 mr-1 shrink-0" />
-                        <span className="text-slate-800 font-medium">Çıkış Noktası</span>
+                        <span className="text-slate-800 font-medium">
+                          {watersheds.length > 1 ? 'Çıkış Noktaları' : 'Çıkış Noktası'}
+                        </span>
                       </div>
                     </>
                   )}
@@ -2746,7 +2840,7 @@ const WatershedAnalysis: React.FC = () => {
         currentCrs={selectedCRS}
         moduleTitle="Havza Analizleri"
         onApplyDem={(file, crs) => {
-          loadDemFromFile(file, crs);
+          loadDemFiles([file], { overrideCrs: crs, append: false });
         }}
       />
     </div>

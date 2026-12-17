@@ -537,17 +537,35 @@ ${polyXml}
     })
     .join('\n');
 
-  const activeWs = watersheds.find((w) => w.id === activeWatershedId) || watersheds[0];
-  const mainLines = activeWs?.mainStreamsWgs ?? [];
-  const tribLines = activeWs?.tributaryStreamsWgs ?? [];
-  const hasClassifiedStreams = mainLines.length > 0 || tribLines.length > 0;
+  const allMainLines = watersheds.flatMap((ws) =>
+    (ws.mainStreamsWgs ?? [])
+      .filter((line) => line.length >= 2)
+      .map((line, idx, arr) => ({
+        wsLabel: ws.label,
+        idx,
+        multiInWs: arr.length > 1,
+        line,
+      }))
+  );
+  const allTribLines = watersheds.flatMap((ws) =>
+    (ws.tributaryStreamsWgs ?? [])
+      .filter((line) => line.length >= 2)
+      .map((line, idx) => ({
+        wsLabel: ws.label,
+        idx,
+        line,
+      }))
+  );
+  const hasClassifiedStreams = allMainLines.length > 0 || allTribLines.length > 0;
+  const multiWs = watersheds.length > 1;
 
-  const mainStreamPlacemarks = mainLines
-    .filter((line) => line.length >= 2)
-    .map((line, idx) => {
-      const coordsStr = line.map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`).join(' ');
+  const mainStreamPlacemarks = allMainLines
+    .map((item) => {
+      const coordsStr = item.line.map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`).join(' ');
+      const suffix = item.multiInWs ? ` ${item.idx + 1}` : '';
+      const name = multiWs ? `Ana Dere${suffix} - ${item.wsLabel}` : `Ana Dere${suffix}`;
       return `      <Placemark>
-        <name>Ana Dere ${mainLines.length > 1 ? idx + 1 : ''}</name>
+        <name>${escapeXml(name)}</name>
         <styleUrl>#main_stream_style</styleUrl>
         <LineString>
           <tessellate>1</tessellate>
@@ -557,12 +575,14 @@ ${polyXml}
     })
     .join('\n');
 
-  const tribStreamPlacemarks = tribLines
-    .filter((line) => line.length >= 2)
-    .map((line, idx) => {
-      const coordsStr = line.map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`).join(' ');
+  const tribStreamPlacemarks = allTribLines
+    .map((item) => {
+      const coordsStr = item.line.map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`).join(' ');
+      const name = multiWs
+        ? `Yan Dere ${item.idx + 1} - ${item.wsLabel}`
+        : `Yan Dere ${item.idx + 1}`;
       return `      <Placemark>
-        <name>Yan Dere ${idx + 1}</name>
+        <name>${escapeXml(name)}</name>
         <styleUrl>#trib_stream_style</styleUrl>
         <LineString>
           <tessellate>1</tessellate>
