@@ -6,6 +6,7 @@ import {
   RoutingResult,
   loadDEM,
 } from './OneDEngine';
+import { WaterBodyStats } from './watershedHydrology';
 
 export interface StaticDEMInput {
   data: Float32Array;
@@ -1227,4 +1228,241 @@ export function resolveStructureWorldPositions(
   }
 
   return out;
+}
+
+/**
+ * Builds a terrain-hugging flat ribbon strip (controlled width in Three.js world units)
+ * so 3D streams (Ana Dere vs Yan Dereler) maintain crisp visual hierarchy in WebGL2.
+ */
+export function drapeRibbonStripOverTerrain(
+  grid: Terrain3DGrid,
+  coords: [number, number][],
+  halfWidthWorld = 0.25,
+  verticalLiftWorld = 0.05,
+  minSamplesPerSegment = 6
+): { positions: Float32Array; indices: Uint32Array } | null {
+  if (!coords || coords.length < 2) return null;
+
+  const samples: Array<[number, number, number]> = [];
+  for (let i = 0; i < coords.length - 1; i++) {
+    const [lat0, lon0] = coords[i];
+    const [lat1, lon1] = coords[i + 1];
+    const [gx0, gy0] = wgs84ToTerrainGridPixel(grid, lat0, lon0);
+    const [gx1, gy1] = wgs84ToTerrainGridPixel(grid, lat1, lon1);
+    const pixDist = Math.hypot(gx1 - gx0, gy1 - gy0);
+    if (pixDist < 1e-5 && i < coords.length - 2) continue;
+
+    const steps = Math.max(minSamplesPerSegment, Math.min(260, Math.ceil(pixDist * 2.2)));
+    const endStep = i === coords.length - 2 ? steps : steps - 1;
+    for (let s = 0; s <= endStep; s++) {
+      const f = s / steps;
+      const lat = lat0 + f * (lat1 - lat0);
+      const lon = lon0 + f * (lon1 - lon0);
+      const wp = wgs84ToWorldPoint(grid, lat, lon);
+      if (wp) samples.push(wp);
+    }
+  }
+
+  if (samples.length < 2) return null;
+
+  const positions = new Float32Array(samples.length * 2 * 3);
+  const indices = new Uint32Array((samples.length - 1) * 6);
+
+  let lastNx = 1;
+  let lastNz = 0;
+
+  for (let i = 0; i < samples.length; i++) {
+    const prev = samples[Math.max(0, i - 1)];
+    const next = samples[Math.min(samples.length - 1, i + 1)];
+    const dx = next[0] - prev[0];
+    const dz = next[2] - prev[2];
+    const len = Math.hypot(dx, dz);
+    if (len > 1e-6) {
+      lastNx = -dz / len;
+      lastNz = dx / len;
+    }
+
+    const [x, y, z] = samples[i];
+    const base = i * 6;
+    positions[base] = x - lastNx * halfWidthWorld;
+    positions[base + 1] = y + verticalLiftWorld;
+    positions[base + 2] = z - lastNz * halfWidthWorld;
+
+    positions[base + 3] = x + lastNx * halfWidthWorld;
+    positions[base + 4] = y + verticalLiftWorld;
+    positions[base + 5] = z + lastNz * halfWidthWorld;
+  }
+
+  for (let i = 0; i < samples.length - 1; i++) {
+    const l0 = i * 2;
+    const r0 = l0 + 1;
+    const l1 = l0 + 2;
+    const r1 = l0 + 3;
+    const off = i * 6;
+    indices[off] = l0;
+    indices[off + 1] = l1;
+    indices[off + 2] = r0;
+    indices[off + 3] = r0;
+    indices[off + 4] = l1;
+    indices[off + 5] = r1;
+  }
+
+  return { positions, indices };
+}
+
+/**
+ * Rasterizes detected sea & inland lake/reservoir polygons onto the 3D terrain grid
+ * to render realistic translucent water surfaces in watershed 3D mode.
+ */
+export function buildWaterBodyMesh(
+  grid: Terrain3DGrid,
+  waterBodies: WaterBodyStats[]
+): StaticWaterMeshResult {
+  if (!waterBodies || waterBodies.length === 0) {
+    return { buffers: null, wetVertexCount: 0, maxDepth: 0, floodAreaM2: 0 };
+  }
+
+  const { gridW, gridH, elevations, minElev, worldWidth, worldDepth, metersToWorld } = grid;
+  const totalVerts = gridW * gridH;
+  const kindMask = new Uint8Array(totalVerts); // 0 = dry, 1 = sea, 2 = lake
+  const waterElev = new Float32Array(totalVerts);
+  waterElev.fill(NaN);
+
+  let wetVertexCount = 0;
+  let totalAreaM2 = 0;
+
+  for (const wb of waterBodies) {
+    totalAreaM2 += wb.areaKm2 * 1e6;
+    const kindCode = wb.kind === 'sea' ? 1 : 2;
+
+    for (const ring of wb.polygonsWgs) {
+      if (!ring || ring.length < 3) continue;
+      const polyPx = ring.map(([lat, lon]) => wgs84ToTerrainGridPixel(grid, lat, lon));
+      let minPy = Infinity;
+      let maxPy = -Infinity;
+      for (let i = 0; i < polyPx.length; i++) {
+        if (polyPx[i][1] < minPy) minPy = polyPx[i][1];
+        if (polyPx[i][1] > maxPy) maxPy = polyPx[i][1];
+      }
+      const startY = Math.max(0, Math.floor(minPy));
+      const endY = Math.min(gridH - 1, Math.ceil(maxPy));
+      const numEdges = polyPx.length;
+
+      for (let y = startY; y <= endY; y++) {
+        const py = y + 0.01;
+        const xs: number[] = [];
+        for (let i = 0; i < numEdges; i++) {
+          const [x1, y1] = polyPx[i];
+          const [x2, y2] = polyPx[(i + 1) % numEdges];
+          if ((y1 <= py && y2 > py) || (y2 <= py && y1 > py)) {
+            xs.push(x1 + ((py - y1) * (x2 - x1)) / (y2 - y1));
+          }
+        }
+        xs.sort((a, b) => a - b);
+        for (let j = 0; j < xs.length - 1; j += 2) {
+          const xStart = Math.max(0, Math.floor(xs[j]));
+          const xEnd = Math.min(gridW - 1, Math.ceil(xs[j + 1]));
+          for (let x = xStart; x <= xEnd; x++) {
+            const idx = y * gridW + x;
+            if (isNaN(elevations[idx])) continue;
+            if (kindMask[idx] === 0) wetVertexCount++;
+            kindMask[idx] = kindCode;
+            waterElev[idx] = wb.meanElevM;
+          }
+        }
+      }
+    }
+  }
+
+  if (wetVertexCount === 0) {
+    return { buffers: null, wetVertexCount: 0, maxDepth: 0, floodAreaM2: 0 };
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  const featherOffset = Math.max(0.02, 0.06 * metersToWorld);
+
+  const seaColor = new THREE.Color('#0284c7').convertSRGBToLinear();
+  const lakeColor = new THREE.Color('#06b6d4').convertSRGBToLinear();
+
+  for (let y = 0; y < gridH; y++) {
+    const wz = (y / Math.max(1, gridH - 1) - 0.5) * worldDepth;
+    const rowOff = y * gridW;
+    for (let x = 0; x < gridW; x++) {
+      const i = rowOff + x;
+      const wx = (x / Math.max(1, gridW - 1) - 0.5) * worldWidth;
+      const terrElev = elevations[i];
+      const valid = !isNaN(terrElev);
+
+      positions[i * 3] = wx;
+      positions[i * 3 + 2] = wz;
+
+      if (valid && kindMask[i] > 0) {
+        const surfElev = Math.max(terrElev + 0.08, waterElev[i]);
+        positions[i * 3 + 1] = (surfElev - minElev) * metersToWorld;
+        const c = kindMask[i] === 1 ? seaColor : lakeColor;
+        colors[i * 3] = c.r;
+        colors[i * 3 + 1] = c.g;
+        colors[i * 3 + 2] = c.b;
+      } else {
+        positions[i * 3 + 1] = valid
+          ? (terrElev - minElev) * metersToWorld - featherOffset
+          : -10;
+        colors[i * 3] = lakeColor.r;
+        colors[i * 3 + 1] = lakeColor.g;
+        colors[i * 3 + 2] = lakeColor.b;
+      }
+    }
+  }
+
+  const tempIndices = new Uint32Array((gridW - 1) * (gridH - 1) * 6);
+  let idxCount = 0;
+
+  for (let y = 0; y < gridH - 1; y++) {
+    const r0 = y * gridW;
+    const r1 = (y + 1) * gridW;
+    for (let x = 0; x < gridW - 1; x++) {
+      const tl = r0 + x;
+      const tr = tl + 1;
+      const bl = r1 + x;
+      const br = bl + 1;
+
+      if (
+        !isNaN(elevations[tl]) &&
+        !isNaN(elevations[tr]) &&
+        !isNaN(elevations[bl]) &&
+        (kindMask[tl] > 0 || kindMask[tr] > 0 || kindMask[bl] > 0)
+      ) {
+        tempIndices[idxCount++] = tl;
+        tempIndices[idxCount++] = bl;
+        tempIndices[idxCount++] = tr;
+      }
+      if (
+        !isNaN(elevations[tr]) &&
+        !isNaN(elevations[bl]) &&
+        !isNaN(elevations[br]) &&
+        (kindMask[tr] > 0 || kindMask[bl] > 0 || kindMask[br] > 0)
+      ) {
+        tempIndices[idxCount++] = tr;
+        tempIndices[idxCount++] = bl;
+        tempIndices[idxCount++] = br;
+      }
+    }
+  }
+
+  return {
+    buffers:
+      idxCount > 0
+        ? {
+            positions,
+            colors,
+            indices: tempIndices.slice(0, idxCount),
+            vertexCount: totalVerts,
+            triangleCount: idxCount / 3,
+          }
+        : null,
+    wetVertexCount,
+    maxDepth: 0,
+    floodAreaM2: totalAreaM2,
+  };
 }

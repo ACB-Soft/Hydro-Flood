@@ -21,6 +21,10 @@ import {
   RoutingResult,
 } from '../utils/OneDEngine';
 import {
+  WaterBodyStats,
+  WatershedStats,
+} from '../utils/watershedHydrology';
+import {
   ReachGridMapping,
   StaticDEMInput,
   Terrain3DGrid,
@@ -30,7 +34,9 @@ import {
   buildTerrainGridFromFile,
   buildTerrainGridFromStaticDEM,
   buildTerrainMeshBuffers,
+  buildWaterBodyMesh,
   drapePolylineOverTerrain,
+  drapeRibbonStripOverTerrain,
   precompute1DReachGridMapping,
   resolveStructureWorldPositions,
   sampleElevationAtGrid,
@@ -41,7 +47,7 @@ import {
 
 export interface Terrain3DViewProps {
   title?: string;
-  mode: 'static' | 'dynamic1d';
+  mode: 'static' | 'dynamic1d' | 'watershed';
   crsDef: string;
   headerRightSlot?: React.ReactNode;
 
@@ -54,6 +60,14 @@ export interface Terrain3DViewProps {
   staticWse?: number | null;
   staticRiverCoords?: [number, number][];
   staticAreaCoords?: [number, number][];
+
+  // Watershed Analysis Inputs
+  watersheds?: WatershedStats[];
+  activeWatershedId?: string | null;
+  waterBodies?: WaterBodyStats[];
+  rawStreamLinesWgs?: [number, number][][];
+  showLongestPath?: boolean;
+  onSelectWatershed?: (id: string) => void;
 
   // 1D Dynamic Analysis Inputs
   demFile?: File | null;
@@ -122,31 +136,42 @@ function disposeObject3DTree(root: THREE.Object3D) {
   });
 }
 
-function createStaticSourceBeaconGroup(): THREE.Group {
+function createMarkerBeaconGroup(
+  ringHex = 0x06b6d4,
+  headHex = 0x22d3ee,
+  emissiveHex = 0x0891b2,
+  scale = 1
+): THREE.Group {
   const group = new THREE.Group();
 
   const ringMat = new THREE.MeshLambertMaterial({
-    color: 0x06b6d4,
+    color: ringHex,
   });
   const stemMat = new THREE.MeshLambertMaterial({
     color: 0xe2e8f0,
   });
   const headMat = new THREE.MeshLambertMaterial({
-    color: 0x22d3ee,
-    emissive: 0x0891b2,
+    color: headHex,
+    emissive: emissiveHex,
     emissiveIntensity: 0.45,
   });
 
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.35, 0.35, 24), ringMat);
-  base.position.y = 0.175;
+  const base = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.1 * scale, 1.35 * scale, 0.35 * scale, 24),
+    ringMat
+  );
+  base.position.y = 0.175 * scale;
   group.add(base);
 
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 4.2, 12), stemMat);
-  mast.position.y = 2.35;
+  const mast = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.16 * scale, 0.22 * scale, 4.2 * scale, 12),
+    stemMat
+  );
+  mast.position.y = 2.35 * scale;
   group.add(mast);
 
-  const head = new THREE.Mesh(new THREE.OctahedronGeometry(0.95, 0), headMat);
-  head.position.y = 5.0;
+  const head = new THREE.Mesh(new THREE.OctahedronGeometry(0.95 * scale, 0), headMat);
+  head.position.y = 5.0 * scale;
   group.add(head);
 
   return group;
@@ -212,6 +237,12 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
   staticRiverCoords,
   staticAreaCoords,
   demFile,
+  watersheds = [],
+  activeWatershedId = null,
+  waterBodies = [],
+  rawStreamLinesWgs = [],
+  showLongestPath = false,
+  onSelectWatershed,
   sections = [],
   selectedSectionIdx = 0,
   centerlineCoords = [],
@@ -238,6 +269,8 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
   const [activePreset, setActivePreset] = useState<CameraPreset>('isometric');
   const [showWater, setShowWater] = useState<boolean>(true);
   const [showCenterline, setShowCenterline] = useState<boolean>(true);
+  const [showWatershedBounds, setShowWatershedBounds] = useState<boolean>(true);
+  const [showLongestPath3D, setShowLongestPath3D] = useState<boolean>(showLongestPath);
   const [showSections, setShowSections] = useState<boolean>(true);
   const [showStructures, setShowStructures] = useState<boolean>(true);
   const [showStudyArea, setShowStudyArea] = useState<boolean>(true);
@@ -249,6 +282,18 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     areaM2: 0,
     hasWater: false,
   });
+
+  useEffect(() => {
+    setShowLongestPath3D(showLongestPath);
+  }, [showLongestPath]);
+
+  const onSelectWatershedRef = useRef(onSelectWatershed);
+  onSelectWatershedRef.current = onSelectWatershed;
+
+  const activeWatershed = useMemo<WatershedStats | null>(
+    () => watersheds.find((w) => w.id === activeWatershedId) || watersheds[0] || null,
+    [watersheds, activeWatershedId]
+  );
 
   // Scene refs for imperative updates without tearing down WebGL
   const sceneRefs = useRef<{
@@ -263,6 +308,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     vectorGroup: THREE.Group | null;
     markersGroup: THREE.Group | null;
     sourceBeacon: THREE.Group | null;
+    beaconItems: Array<{ group: THREE.Group; baseY: number; watershedId?: string }>;
     structureItems: Array<{ group: THREE.Group; baseY: number }>;
     requestRender: (() => void) | null;
     isAnimatingCam: boolean;
@@ -282,6 +328,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     vectorGroup: null,
     markersGroup: null,
     sourceBeacon: null,
+    beaconItems: [],
     structureItems: [],
     requestRender: null,
     isAnimatingCam: false,
@@ -300,7 +347,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     setLoadError(null);
     setCursorInfo(null);
 
-    if (mode === 'static') {
+    if (mode === 'static' || mode === 'watershed') {
       if (!staticDem) {
         setTerrainGrid(null);
         setLoadError('3B görünüm için yüklenmiş DEM verisi bulunamadı.');
@@ -429,6 +476,41 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
           pEnd[2] - nz * 42 - nx * 18
         );
         return { pos: camPos, target: lookAt };
+      }
+    }
+    if (preset === 'valley' && mode === 'watershed' && activeWatershed) {
+      const pathCoords =
+        activeWatershed.longestPathWgs.length >= 2
+          ? activeWatershed.longestPathWgs
+          : activeWatershed.mainStreamsWgs?.[0] || [];
+      if (pathCoords.length >= 2) {
+        const first = pathCoords[0];
+        const last = pathCoords[pathCoords.length - 1];
+        const [pLat, pLon] = activeWatershed.pourPointWgs;
+        const distFirst = Math.hypot(first[0] - pLat, first[1] - pLon);
+        const distLast = Math.hypot(last[0] - pLat, last[1] - pLon);
+        const outletCoord = distFirst <= distLast ? first : last;
+        const headCoord = distFirst <= distLast ? last : first;
+        const pOutlet = wgs84ToWorldPoint(grid, outletCoord[0], outletCoord[1], activeWatershed.pourElevM);
+        const pHead = wgs84ToWorldPoint(grid, headCoord[0], headCoord[1]);
+        if (pOutlet && pHead) {
+          const dx = pHead[0] - pOutlet[0];
+          const dz = pHead[2] - pOutlet[2];
+          const len = Math.max(1, Math.hypot(dx, dz));
+          const nx = dx / len;
+          const nz = dz / len;
+          const lookAt = new THREE.Vector3(
+            (pHead[0] + pOutlet[0]) * 0.5,
+            ((pHead[1] + pOutlet[1]) * 0.5) * exag,
+            (pHead[2] + pOutlet[2]) * 0.5
+          );
+          const camPos = new THREE.Vector3(
+            pOutlet[0] - nx * 40 + nz * 18,
+            Math.max(26, pOutlet[1] * exag + 32),
+            pOutlet[2] - nz * 40 - nx * 18
+          );
+          return { pos: camPos, target: lookAt };
+        }
       }
     }
     return {
@@ -597,6 +679,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
       vectorGroup,
       markersGroup,
       sourceBeacon: null,
+      beaconItems: [],
       structureItems: [],
       targetZExag: zExaggeration,
       currentZExag: zExaggeration,
@@ -674,6 +757,9 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
           if (refs.sourceBeacon) {
             refs.sourceBeacon.position.y =
               (refs.sourceBeacon.userData.baseY || 0) * refs.currentZExag;
+          }
+          for (const b of refs.beaconItems) {
+            b.group.position.y = b.baseY * refs.currentZExag;
           }
           for (const st of refs.structureItems) {
             st.group.position.y = st.baseY * refs.currentZExag;
@@ -881,6 +967,40 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
       requestRender();
     };
 
+    let downX = 0;
+    let downY = 0;
+    const onPointerDown = (ev: PointerEvent) => {
+      downX = ev.clientX;
+      downY = ev.clientY;
+    };
+    const onPointerUp = (ev: PointerEvent) => {
+      if (mode !== 'watershed' || !onSelectWatershedRef.current) return;
+      if (Math.hypot(ev.clientX - downX, ev.clientY - downY) >= 6) return;
+      const mGrp = sceneRefs.current.markersGroup;
+      if (!mGrp || mGrp.children.length === 0) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      _rayMouse.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      _rayMouse.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+
+      _raycaster.layers.set(0);
+      _raycaster.setFromCamera(_rayMouse, camera);
+      const hits = _raycaster.intersectObjects(mGrp.children, true);
+      for (const hit of hits) {
+        let cur: THREE.Object3D | null = hit.object;
+        while (cur) {
+          if (typeof cur.userData?.watershedId === 'string') {
+            onSelectWatershedRef.current(cur.userData.watershedId);
+            return;
+          }
+          cur = cur.parent;
+        }
+      }
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerleave', onPointerLeave);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: false, capture: true });
@@ -919,6 +1039,8 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
       controls.removeEventListener('start', onControlsStart);
       controls.dispose();
 
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
       renderer.domElement.removeEventListener('wheel', onWheel, { capture: true });
@@ -967,18 +1089,21 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
       disposeObject3DTree(ch);
     }
     sceneRefs.current.sourceBeacon = null;
+    sceneRefs.current.beaconItems = [];
     sceneRefs.current.structureItems = [];
 
-    const riverLineCoords = mode === 'static' ? staticRiverCoords : centerlineCoords;
-    if (showCenterline && riverLineCoords && riverLineCoords.length >= 2) {
-      const pts = drapePolylineOverTerrain(terrainGrid, riverLineCoords, 0.04, 10);
-      if (pts) {
-        const lineGeo = new THREE.BufferGeometry();
-        lineGeo.setAttribute('position', new THREE.BufferAttribute(pts, 3));
-        const lineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
-        const line = new THREE.Line(lineGeo, lineMat);
-        line.renderOrder = 6;
-        vectorGroup.add(line);
+    if (mode !== 'watershed') {
+      const riverLineCoords = mode === 'static' ? staticRiverCoords : centerlineCoords;
+      if (showCenterline && riverLineCoords && riverLineCoords.length >= 2) {
+        const pts = drapePolylineOverTerrain(terrainGrid, riverLineCoords, 0.04, 10);
+        if (pts) {
+          const lineGeo = new THREE.BufferGeometry();
+          lineGeo.setAttribute('position', new THREE.BufferAttribute(pts, 3));
+          const lineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+          const line = new THREE.Line(lineGeo, lineMat);
+          line.renderOrder = 6;
+          vectorGroup.add(line);
+        }
       }
     }
 
@@ -1024,8 +1149,175 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
       });
     }
 
+    // Watershed boundaries, stream hierarchy (Ana Dere / Yan Dereler), & longest flow path
+    if (mode === 'watershed') {
+      if (showWatershedBounds && watersheds.length > 0) {
+        for (const ws of watersheds) {
+          const isSelected = ws.id === activeWatershed?.id;
+          const wsColorHex = ws.color || '#10b981';
+          for (const ring of ws.polygonsWgs) {
+            if (!ring || ring.length < 3) continue;
+            const closed =
+              Math.hypot(
+                ring[0][0] - ring[ring.length - 1][0],
+                ring[0][1] - ring[ring.length - 1][1]
+              ) < 1e-7
+                ? ring
+                : [...ring, ring[0]];
+
+            const ribbonBuf = buildDrapedBoundaryRibbonBuffers(
+              terrainGrid,
+              closed,
+              -0.04,
+              isSelected ? 0.16 : 0.10
+            );
+            if (ribbonBuf) {
+              const rGeo = new THREE.BufferGeometry();
+              rGeo.setAttribute('position', new THREE.BufferAttribute(ribbonBuf.positions, 3));
+              rGeo.setIndex(new THREE.BufferAttribute(ribbonBuf.indices, 1));
+              const rMat = new THREE.MeshBasicMaterial({
+                color: wsColorHex,
+                transparent: true,
+                opacity: isSelected ? 0.42 : 0.24,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+              });
+              const rMesh = new THREE.Mesh(rGeo, rMat);
+              rMesh.renderOrder = 6;
+              vectorGroup.add(rMesh);
+            }
+
+            const groundPts = drapePolylineOverTerrain(terrainGrid, closed, 0.035, 6);
+            if (groundPts) {
+              const gGeo = new THREE.BufferGeometry();
+              gGeo.setAttribute('position', new THREE.BufferAttribute(groundPts, 3));
+              const gMat = new THREE.LineBasicMaterial({
+                color: wsColorHex,
+                transparent: true,
+                opacity: isSelected ? 0.98 : 0.78,
+              });
+              const gLine = new THREE.Line(gGeo, gMat);
+              gLine.renderOrder = 7;
+              vectorGroup.add(gLine);
+            }
+
+            const topPts = drapePolylineOverTerrain(
+              terrainGrid,
+              closed,
+              isSelected ? 0.165 : 0.105,
+              6
+            );
+            if (topPts) {
+              const tGeo = new THREE.BufferGeometry();
+              tGeo.setAttribute('position', new THREE.BufferAttribute(topPts, 3));
+              const tMat = new THREE.LineBasicMaterial({
+                color: wsColorHex,
+                transparent: true,
+                opacity: isSelected ? 0.9 : 0.65,
+              });
+              const tLine = new THREE.Line(tGeo, tMat);
+              tLine.renderOrder = 7;
+              vectorGroup.add(tLine);
+            }
+          }
+        }
+      }
+
+      if (showCenterline) {
+        if (watersheds.length > 0) {
+          for (const ws of watersheds) {
+            const isSelected = ws.id === activeWatershed?.id;
+            for (const trib of ws.tributaryStreamsWgs || []) {
+              const strip = drapeRibbonStripOverTerrain(
+                terrainGrid,
+                trib,
+                isSelected ? 0.17 : 0.13,
+                0.055,
+                4
+              );
+              if (!strip) continue;
+              const sGeo = new THREE.BufferGeometry();
+              sGeo.setAttribute('position', new THREE.BufferAttribute(strip.positions, 3));
+              sGeo.setIndex(new THREE.BufferAttribute(strip.indices, 1));
+              const sMat = new THREE.MeshBasicMaterial({
+                color: 0xf59e0b,
+                transparent: true,
+                opacity: isSelected ? 0.95 : 0.78,
+                side: THREE.DoubleSide,
+              });
+              const sMesh = new THREE.Mesh(sGeo, sMat);
+              sMesh.renderOrder = 8;
+              vectorGroup.add(sMesh);
+            }
+
+            for (const mainLine of ws.mainStreamsWgs || []) {
+              const strip = drapeRibbonStripOverTerrain(
+                terrainGrid,
+                mainLine,
+                isSelected ? 0.30 : 0.22,
+                0.075,
+                5
+              );
+              if (!strip) continue;
+              const mGeo = new THREE.BufferGeometry();
+              mGeo.setAttribute('position', new THREE.BufferAttribute(strip.positions, 3));
+              mGeo.setIndex(new THREE.BufferAttribute(strip.indices, 1));
+              const mMat = new THREE.MeshBasicMaterial({
+                color: 0x3b82f6,
+                transparent: true,
+                opacity: isSelected ? 1.0 : 0.85,
+                side: THREE.DoubleSide,
+              });
+              const mMesh = new THREE.Mesh(mGeo, mMat);
+              mMesh.renderOrder = 9;
+              vectorGroup.add(mMesh);
+            }
+          }
+        } else if (rawStreamLinesWgs.length > 0) {
+          for (const rawLine of rawStreamLinesWgs) {
+            const strip = drapeRibbonStripOverTerrain(terrainGrid, rawLine, 0.18, 0.055, 4);
+            if (!strip) continue;
+            const rGeo = new THREE.BufferGeometry();
+            rGeo.setAttribute('position', new THREE.BufferAttribute(strip.positions, 3));
+            rGeo.setIndex(new THREE.BufferAttribute(strip.indices, 1));
+            const rMat = new THREE.MeshBasicMaterial({
+              color: 0x0ea5e9,
+              transparent: true,
+              opacity: 0.9,
+              side: THREE.DoubleSide,
+            });
+            const rMesh = new THREE.Mesh(rGeo, rMat);
+            rMesh.renderOrder = 8;
+            vectorGroup.add(rMesh);
+          }
+        }
+      }
+
+      if (showLongestPath3D && activeWatershed && activeWatershed.longestPathWgs.length >= 2) {
+        const lpStrip = drapeRibbonStripOverTerrain(
+          terrainGrid,
+          activeWatershed.longestPathWgs,
+          0.22,
+          0.095,
+          6
+        );
+        if (lpStrip) {
+          const lpGeo = new THREE.BufferGeometry();
+          lpGeo.setAttribute('position', new THREE.BufferAttribute(lpStrip.positions, 3));
+          lpGeo.setIndex(new THREE.BufferAttribute(lpStrip.indices, 1));
+          const lpMat = new THREE.MeshBasicMaterial({
+            color: 0xec4899,
+            side: THREE.DoubleSide,
+          });
+          const lpMesh = new THREE.Mesh(lpGeo, lpMat);
+          lpMesh.renderOrder = 10;
+          vectorGroup.add(lpMesh);
+        }
+      }
+    }
+
     const areaRings =
-      mode === 'static'
+      mode === 'static' || mode === 'watershed'
         ? staticAreaCoords && staticAreaCoords.length >= 3
           ? [staticAreaCoords]
           : []
@@ -1095,12 +1387,49 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     if (mode === 'static' && sourceWgs) {
       const wp = wgs84ToWorldPoint(terrainGrid, sourceWgs[0], sourceWgs[1], sourceElevation);
       if (wp) {
-        const beacon = createStaticSourceBeaconGroup();
+        const beacon = createMarkerBeaconGroup();
         beacon.userData.baseY = wp[1];
         beacon.position.set(wp[0], wp[1] * sceneRefs.current.currentZExag, wp[2]);
         markersGroup.add(beacon);
         sceneRefs.current.sourceBeacon = beacon;
       }
+    }
+
+    if (mode === 'watershed') {
+      const beacons: Array<{ group: THREE.Group; baseY: number; watershedId?: string }> = [];
+      if (watersheds.length > 0) {
+        for (const ws of watersheds) {
+          const isSelected = ws.id === activeWatershed?.id;
+          const wp = wgs84ToWorldPoint(
+            terrainGrid,
+            ws.pourPointWgs[0],
+            ws.pourPointWgs[1],
+            ws.pourElevM
+          );
+          if (!wp) continue;
+          const beacon = createMarkerBeaconGroup(
+            isSelected ? 0xef4444 : 0xf97316,
+            isSelected ? 0xf87171 : 0xfb923c,
+            isSelected ? 0xdc2626 : 0xea580c,
+            isSelected ? 1.05 : 0.78
+          );
+          beacon.userData.baseY = wp[1];
+          beacon.userData.watershedId = ws.id;
+          beacon.position.set(wp[0], wp[1] * sceneRefs.current.currentZExag, wp[2]);
+          markersGroup.add(beacon);
+          beacons.push({ group: beacon, baseY: wp[1], watershedId: ws.id });
+        }
+      } else if (sourceWgs) {
+        const wp = wgs84ToWorldPoint(terrainGrid, sourceWgs[0], sourceWgs[1], sourceElevation);
+        if (wp) {
+          const beacon = createMarkerBeaconGroup(0x64748b, 0x94a3b8, 0x475569, 0.85);
+          beacon.userData.baseY = wp[1];
+          beacon.position.set(wp[0], wp[1] * sceneRefs.current.currentZExag, wp[2]);
+          markersGroup.add(beacon);
+          beacons.push({ group: beacon, baseY: wp[1] });
+        }
+      }
+      sceneRefs.current.beaconItems = beacons;
     }
 
     if (mode === 'dynamic1d' && showStructures && structures.length > 0) {
@@ -1128,6 +1457,8 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     terrainGrid,
     mode,
     showCenterline,
+    showWatershedBounds,
+    showLongestPath3D,
     showSections,
     showStructures,
     showStudyArea,
@@ -1135,6 +1466,9 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     staticAreaCoords,
     sourceWgs,
     sourceElevation,
+    watersheds,
+    activeWatershed,
+    rawStreamLinesWgs,
     centerlineCoords,
     leftBankCoords,
     rightBankCoords,
@@ -1144,7 +1478,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     structures,
   ]);
 
-  // Update 3D water surface mesh when flood results or time step changes
+  // Update 3D water surface mesh when flood results, time step, or water bodies change
   useEffect(() => {
     const { waterMesh, requestRender } = sceneRefs.current;
     if (!terrainGrid || !waterMesh) return;
@@ -1155,6 +1489,8 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
       result = buildStaticWaterMesh(terrainGrid, staticDem, waterDepth, connectedFloodMask);
     } else if (mode === 'dynamic1d' && reachMapping && active1DResults.length >= 2) {
       result = build1DWaterMeshForResults(terrainGrid, reachMapping, active1DResults);
+    } else if (mode === 'watershed' && waterBodies.length > 0) {
+      result = buildWaterBodyMesh(terrainGrid, waterBodies);
     }
 
     if (!result.buffers) {
@@ -1186,6 +1522,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     connectedFloodMask,
     reachMapping,
     active1DResults,
+    waterBodies,
     showWater,
   ]);
 
@@ -1213,11 +1550,19 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
               <span>
                 Kot: {terrainGrid.minElev.toFixed(1)} – {terrainGrid.maxElev.toFixed(1)} m
               </span>
-              {waterStats.hasWater && (
+              {waterStats.hasWater && mode !== 'watershed' && waterStats.maxDepth > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-cyan-300">
                     Maks. Derinlik: {waterStats.maxDepth.toFixed(2)} m
+                  </span>
+                </>
+              )}
+              {waterStats.hasWater && mode === 'watershed' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-cyan-300">
+                    Su Kütlesi: {waterBodies.length} ({(waterStats.areaM2 / 1e6).toFixed(2)} km²)
                   </span>
                 </>
               )}
@@ -1231,7 +1576,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
               <span>
                 Z: <strong className="text-amber-300">{cursorInfo.terrainZ.toFixed(2)} m</strong>
               </span>
-              {cursorInfo.waterZ !== null && cursorInfo.depthM !== null && (
+              {cursorInfo.waterZ !== null && mode !== 'watershed' && cursorInfo.depthM !== null && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span>
@@ -1240,6 +1585,14 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
                   <span aria-hidden="true">·</span>
                   <span>
                     h: <strong className="text-sky-400">{cursorInfo.depthM.toFixed(2)} m</strong>
+                  </span>
+                </>
+              )}
+              {cursorInfo.waterZ !== null && mode === 'watershed' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Su Kotu: <strong className="text-cyan-300">{cursorInfo.waterZ.toFixed(2)} m</strong>
                   </span>
                 </>
               )}
@@ -1303,6 +1656,27 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
           </div>
         )}
 
+        {/* Active Watershed Badge (Top-Right inside 3D canvas) */}
+        {mode === 'watershed' && activeWatershed && terrainGrid && (
+          <div className="absolute top-2.5 right-2.5 z-10 pointer-events-none text-[11px] font-mono tabular-nums text-slate-200 bg-[#0F172A]/90 border border-slate-800 rounded-lg px-2.5 py-1 flex items-center gap-2">
+            <span
+              className="w-2.5 h-2.5 rounded-xs shrink-0"
+              style={{ backgroundColor: activeWatershed.color || '#10b981' }}
+            />
+            <span className="font-sans font-semibold text-white">{activeWatershed.label}</span>
+            <span aria-hidden="true">·</span>
+            <span>{activeWatershed.areaKm2.toFixed(2)} km²</span>
+            <span aria-hidden="true">·</span>
+            <span>ΔH: {activeWatershed.elevationDropM.toFixed(0)} m</span>
+            {watersheds.length > 1 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-slate-400">{watersheds.length} havza</span>
+              </>
+            )}
+          </div>
+        )}
+
         {/* Collapsible Bottom Control Dock */}
         {terrainGrid && !loadError && (
           <div
@@ -1349,7 +1723,11 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
                     [
                       { id: 'isometric', label: 'İzometrik' },
                       { id: 'top', label: 'Kuşbakışı' },
-                      ...(mode === 'dynamic1d' && centerlineCoords.length >= 2
+                      ...((mode === 'dynamic1d' && centerlineCoords.length >= 2) ||
+                      (mode === 'watershed' &&
+                        activeWatershed &&
+                        ((activeWatershed.longestPathWgs?.length ?? 0) >= 2 ||
+                          (activeWatershed.mainStreamsWgs?.[0]?.length ?? 0) >= 2))
                         ? [{ id: 'valley', label: 'Vadi Boyu' }]
                         : []),
                     ] as Array<{ id: CameraPreset; label: string }>
@@ -1394,8 +1772,24 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
                     </button>
                   )}
 
+                  {mode === 'watershed' && watersheds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowWatershedBounds((v) => !v)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                        showWatershedBounds
+                          ? 'bg-emerald-700 text-white border-emerald-600'
+                          : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                      }`}
+                    >
+                      Havza Sınırları ({watersheds.length})
+                    </button>
+                  )}
+
                   {((mode === 'static' && staticRiverCoords && staticRiverCoords.length >= 2) ||
-                    (mode === 'dynamic1d' && centerlineCoords.length >= 2)) && (
+                    (mode === 'dynamic1d' && centerlineCoords.length >= 2) ||
+                    (mode === 'watershed' &&
+                      (watersheds.length > 0 || rawStreamLinesWgs.length > 0))) && (
                     <button
                       type="button"
                       onClick={() => setShowCenterline((v) => !v)}
@@ -1405,9 +1799,25 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
                           : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
                       }`}
                     >
-                      Dere Aksı
+                      {mode === 'watershed' ? 'Dere Ağı' : 'Dere Aksı'}
                     </button>
                   )}
+
+                  {mode === 'watershed' &&
+                    activeWatershed &&
+                    activeWatershed.longestPathWgs.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowLongestPath3D((v) => !v)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                          showLongestPath3D
+                            ? 'bg-pink-700 text-white border-pink-600'
+                            : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        En Uzun Akış
+                      </button>
+                    )}
 
                   {mode === 'dynamic1d' && sections.length > 0 && (
                     <button
@@ -1437,7 +1847,9 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
                     </button>
                   )}
 
-                  {((mode === 'static' && staticAreaCoords && staticAreaCoords.length >= 3) ||
+                  {(((mode === 'static' || mode === 'watershed') &&
+                    staticAreaCoords &&
+                    staticAreaCoords.length >= 3) ||
                     (mode === 'dynamic1d' && studyAreaPolygons.length > 0)) && (
                     <button
                       type="button"

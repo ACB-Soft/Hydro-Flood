@@ -4,6 +4,7 @@ import proj4 from 'proj4';
 import {
   AlertTriangle,
   BarChart3,
+  Box,
   CheckCircle2,
   ChevronDown,
   Crosshair,
@@ -63,6 +64,7 @@ import {
 import { MapAutoCenter, MapClickHandler, MapResizeSync } from './MapHelpers';
 import { VectorDrawLayer, VectorDrawMode, VectorDrawToolbar } from './VectorDrawLayer';
 import DemSourceModal from './DemSourceModal';
+import Terrain3DView from './Terrain3DView';
 
 interface BasemapOption {
   id: string;
@@ -155,7 +157,7 @@ function formatDurationMinutes(hours: number): string {
 const WatershedAnalysis: React.FC = () => {
   // Responsive mobile tab + desktop main view tab
   const [mobileTab, setMobileTab] = useState<'controls' | 'map'>('controls');
-  const [rightViewTab, setRightViewTab] = useState<'map' | 'hydrograph'>('map');
+  const [rightViewTab, setRightViewTab] = useState<'map' | '3d' | 'hydrograph'>('map');
   const [activeBasemap, setActiveBasemap] = useState<string>('hybrid');
   const [showBasemapMenu, setShowBasemapMenu] = useState<boolean>(false);
 
@@ -2034,6 +2036,16 @@ const WatershedAnalysis: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => setRightViewTab('3d')}
+                className={`px-3 py-1 rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  rightViewTab === '3d' ? 'bg-white text-cyan-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Box size={13} />
+                <span>3B Arazi</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setRightViewTab('hydrograph')}
                 className={`px-3 py-1 rounded-lg flex items-center gap-1.5 cursor-pointer transition-colors ${
                   rightViewTab === 'hydrograph' ? 'bg-white text-cyan-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
@@ -2511,6 +2523,27 @@ const WatershedAnalysis: React.FC = () => {
                   )}
                 </div>
               )}
+            </div>
+          ) : rightViewTab === '3d' ? (
+            <div className="flex-1 w-full h-full min-h-0 rounded-xl overflow-hidden relative border border-slate-200">
+              <Terrain3DView
+                title={
+                  activeWatershed
+                    ? `Havza 3B Modeli — ${activeWatershed.label}`
+                    : 'Havza 3B Arazi Modeli'
+                }
+                mode="watershed"
+                crsDef={selectedCRS.def}
+                staticDem={dem}
+                staticAreaCoords={areaKml?.coords}
+                sourceWgs={sourceWgs}
+                watersheds={watersheds}
+                activeWatershedId={activeWatershed?.id ?? null}
+                waterBodies={waterBodies}
+                rawStreamLinesWgs={streamLinesWgs}
+                showLongestPath={showLongestPath}
+                onSelectWatershed={(id) => setActiveWatershedId(id)}
+              />
             </div>
           ) : (
             /* HYDROGRAPH & MORPHOMETRY VIEW */
