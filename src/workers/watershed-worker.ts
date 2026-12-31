@@ -1005,17 +1005,31 @@ function d8DirToNeighborOffset(code: number): number {
   }
 }
 
+interface StreamSegmentGridRaw {
+  id: string;
+  label: string;
+  outletIdx: number;
+  outletGrid: [number, number];
+  headGrid: [number, number];
+  lengthM: number;
+  areaKm2: number;
+  peakAcc: number;
+  line: Array<[number, number]>;
+}
+
 function extractStreamPolylines(
   thresholdCells: number,
   maxLines = MAX_STREAM_POLYLINES
 ): {
   polylines: Array<[number, number][]>;
+  segments: StreamSegmentGridRaw[];
   totalFound: number;
   truncated: boolean;
 } {
-  if (!cachedState) return { polylines: [], totalFound: 0, truncated: false };
-  const { flowDir, flowAcc, waterMask, width, height } = cachedState;
+  if (!cachedState) return { polylines: [], segments: [], totalFound: 0, truncated: false };
+  const { flowDir, flowAcc, waterMask, width, height, effectiveCellSizeM } = cachedState;
   const total = width * height;
+  const cellAreaKm2 = (effectiveCellSizeM * effectiveCellSizeM) / 1e6;
 
   // Find stream head cells: land stream cells that have NO upstream stream neighbor
   const isStream = new Uint8Array(total);
@@ -1042,14 +1056,23 @@ function extractStreamPolylines(
   }
 
   const traced = new Uint8Array(total);
-  const candidates: Array<{ line: Array<[number, number]>; peakAcc: number }> = [];
+  const candidates: Array<{
+    line: Array<[number, number]>;
+    outletIdx: number;
+    headIdx: number;
+    lengthM: number;
+    peakAcc: number;
+    outletAcc: number;
+  }> = [];
 
   for (let i = 0; i < total; i++) {
     if (!isStream[i] || hasUpstreamStream[i] || traced[i]) continue;
 
     const line: Array<[number, number]> = [];
     let cur = i;
+    let prevLandIdx = i;
     let guard = 0;
+    let lengthM = 0;
     let peakAcc = flowAcc[i] || 0;
     while (cur >= 0 && guard++ < width * height) {
       const cx = cur % width;
@@ -1057,8 +1080,13 @@ function extractStreamPolylines(
       line.push([cx + 0.5, cy + 0.5]);
       if (flowAcc[cur] > peakAcc) peakAcc = flowAcc[cur];
 
-      if (traced[cur]) break;
+      if (traced[cur]) {
+        // Reached a confluence with an already-traced stem; keep prevLandIdx so this
+        // tributary's outlet delineates strictly its own sub-watershed.
+        break;
+      }
       traced[cur] = 1;
+      prevLandIdx = cur;
 
       const k = d8DirToNeighborOffset(flowDir[cur]);
       if (k < 0) break;
@@ -1066,6 +1094,7 @@ function extractStreamPolylines(
       const ny = cy + DY[k];
       if (nx < 0 || nx >= width || ny < 0 || ny >= height) break;
       const ni = ny * width + nx;
+      lengthM += STEP_DIST[k] * effectiveCellSizeM;
       if (waterMask[ni] === 1) {
         // Connect cleanly to the sea shoreline pixel and terminate
         line.push([nx + 0.5, ny + 0.5]);
@@ -1076,19 +1105,43 @@ function extractStreamPolylines(
     }
 
     if (line.length >= 2) {
-      candidates.push({ line, peakAcc });
+      candidates.push({
+        line,
+        outletIdx: prevLandIdx,
+        headIdx: i,
+        lengthM,
+        peakAcc,
+        outletAcc: flowAcc[prevLandIdx] || peakAcc,
+      });
     }
   }
 
   const totalFound = candidates.length;
   const truncated = totalFound > maxLines;
-  let selected = candidates;
-  if (truncated) {
-    selected = [...candidates].sort((a, b) => b.peakAcc - a.peakAcc).slice(0, maxLines);
-  }
+  const sorted = [...candidates].sort((a, b) => b.outletAcc - a.outletAcc || b.peakAcc - a.peakAcc);
+  const selected = truncated ? sorted.slice(0, maxLines) : sorted;
 
-  const polylines = selected.map((c) => simplifyGridPolyline(c.line, 0.5));
-  return { polylines, totalFound, truncated };
+  const segments: StreamSegmentGridRaw[] = selected.map((c, idx) => {
+    const ox = c.outletIdx % width;
+    const oy = (c.outletIdx / width) | 0;
+    const hx = c.headIdx % width;
+    const hy = (c.headIdx / width) | 0;
+    const simplified = simplifyGridPolyline(c.line, 0.5);
+    return {
+      id: `stream_${c.outletIdx}`,
+      label: `Dere #${idx + 1}`,
+      outletIdx: c.outletIdx,
+      outletGrid: [ox + 0.5, oy + 0.5],
+      headGrid: [hx + 0.5, hy + 0.5],
+      lengthM: c.lengthM,
+      areaKm2: c.outletAcc * cellAreaKm2,
+      peakAcc: c.peakAcc,
+      line: simplified,
+    };
+  });
+
+  const polylines = segments.map((s) => s.line);
+  return { polylines, segments, totalFound, truncated };
 }
 
 function simplifyGridPolyline(pts: Array<[number, number]>, tol: number): Array<[number, number]> {
@@ -1721,7 +1774,9 @@ self.onmessage = function (e: MessageEvent) {
 
     if (msg.type === 'extract_streams') {
       const thresh = Math.max(2, Number(msg.thresholdCells) || 100);
+      const includeGlobalStreams = Boolean(msg.includeGlobalStreams);
       if (
+        !includeGlobalStreams &&
         cachedState &&
         cachedState.basinOwner &&
         cachedState.activeChildMask &&
@@ -1769,12 +1824,106 @@ self.onmessage = function (e: MessageEvent) {
         return;
       }
 
-      const { polylines, totalFound, truncated } = extractStreamPolylines(thresh, MAX_STREAM_POLYLINES);
+      const { polylines, segments, totalFound, truncated } = extractStreamPolylines(
+        thresh,
+        MAX_STREAM_POLYLINES
+      );
       self.postMessage({
         type: 'streams_extracted',
         streamPolylinesGrid: polylines,
+        streamSegmentsGrid: segments,
         totalFound,
         truncated,
+      });
+      return;
+    }
+
+    if (msg.type === 'trace_streams') {
+      if (!cachedState) throw new Error('Ön işleme verisi bulunamadı.');
+      const { rawDem, flowDir, width, height } = cachedState;
+      const total = width * height;
+      const thresh = Math.max(2, Number(msg.thresholdCells) || 100);
+      const inputs: Array<{ id: string; label: string; outletIdx: number }> = Array.isArray(msg.streams)
+        ? msg.streams
+        : [];
+      if (inputs.length === 0) {
+        self.postMessage({
+          type: 'streams_traced',
+          basins: [],
+          streamTotalFound: 0,
+          streamTruncated: false,
+        });
+        return;
+      }
+
+      const { childMask } = buildReverseAdjacency(flowDir, width, height);
+      const perBasinCap = Math.max(25, Math.floor(MAX_STREAM_POLYLINES / Math.max(1, inputs.length)));
+      const tracedResults: NonNullable<ReturnType<typeof analyzeSingleWatershedFromOutlet>>[] = [];
+      let streamTotalFound = 0;
+      let streamTruncated = false;
+
+      for (let idx = 0; idx < inputs.length; idx++) {
+        const s = inputs[idx];
+        const outIdx = Math.floor(Number(s.outletIdx));
+        if (!Number.isFinite(outIdx) || outIdx < 0 || outIdx >= total) continue;
+        if (!isValidElev(rawDem[outIdx])) continue;
+
+        const res = analyzeSingleWatershedFromOutlet(
+          outIdx,
+          childMask,
+          s.id || `ws_stream_${outIdx}`,
+          s.label ? `${s.label} Havzası` : `Dere #${idx + 1} Havzası`,
+          BASIN_PALETTE[idx % BASIN_PALETTE.length],
+          thresh,
+          undefined,
+          undefined,
+          inputs.length === 1 ? MAX_STREAM_POLYLINES : perBasinCap
+        );
+        if (res) {
+          streamTotalFound += res.streamTotalFound;
+          if (res.streamTruncated) streamTruncated = true;
+          tracedResults.push(res);
+        }
+      }
+
+      // Draw/own largest basins first so smaller nested sub-watersheds stay intact on top
+      const ordered = [...tracedResults].sort((a, b) => b.watershed.cellCount - a.watershed.cellCount);
+      const ownerGrid = new Int32Array(total);
+      ownerGrid.fill(-1);
+      const tracedBasins: Array<{
+        id: string;
+        outletIdx: number;
+        minX: number;
+        minY: number;
+        maxX: number;
+        maxY: number;
+      }> = [];
+
+      for (let bIdx = 0; bIdx < ordered.length; bIdx++) {
+        const res = ordered[bIdx];
+        for (let y = res.bounds.minY; y <= res.bounds.maxY; y++) {
+          const row = y * width;
+          for (let x = res.bounds.minX; x <= res.bounds.maxX; x++) {
+            const gi = row + x;
+            if (res.mask[gi] === 1) ownerGrid[gi] = bIdx;
+          }
+        }
+        tracedBasins.push({
+          id: res.watershed.id,
+          outletIdx: res.outletIdx,
+          ...res.bounds,
+        });
+      }
+
+      cachedState.basinOwner = ownerGrid;
+      cachedState.tracedBasins = tracedBasins;
+      cachedState.activeChildMask = childMask;
+
+      self.postMessage({
+        type: 'streams_traced',
+        basins: ordered.map((r) => r.watershed),
+        streamTotalFound,
+        streamTruncated,
       });
       return;
     }

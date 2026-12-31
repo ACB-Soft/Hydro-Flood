@@ -82,6 +82,18 @@ export interface WatershedPreprocessSummary {
   maxStreamLimit?: number;
 }
 
+export interface StreamSegmentInfo {
+  id: string;
+  label: string;
+  outletIdx: number;
+  outletWgs: [number, number];
+  headWgs: [number, number];
+  lengthM: number;
+  areaKm2: number;
+  peakAcc: number;
+  lineWgs: [number, number][];
+}
+
 export interface RunoffRationalResult {
   method: 'rational';
   cCoeff: number;
