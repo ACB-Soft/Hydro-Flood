@@ -58,6 +58,12 @@ export interface WaterBodyStats {
   polygonsWgs: [number, number][][];
 }
 
+export interface StreamCurvePoint {
+  thresholdCells: number;
+  branchCount: number;
+  areaKm2: number;
+}
+
 export interface WatershedPreprocessSummary {
   width: number;
   height: number;
@@ -70,6 +76,10 @@ export interface WatershedPreprocessSummary {
   seaCellCount?: number;
   lakeCellCount?: number;
   waterBodyCount?: number;
+  streamCurve?: StreamCurvePoint[];
+  minSafeThresholdCells?: number;
+  recommendedThresholdCells?: number;
+  maxStreamLimit?: number;
 }
 
 export interface RunoffRationalResult {

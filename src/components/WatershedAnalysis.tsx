@@ -65,6 +65,7 @@ import { MapAutoCenter, MapClickHandler, MapResizeSync } from './MapHelpers';
 import { VectorDrawLayer, VectorDrawMode, VectorDrawToolbar } from './VectorDrawLayer';
 import DemSourceModal from './DemSourceModal';
 import Terrain3DView from './Terrain3DView';
+import StreamThresholdControl from './StreamThresholdControl';
 
 interface BasemapOption {
   id: string;
@@ -203,6 +204,8 @@ const WatershedAnalysis: React.FC = () => {
   // Stream extraction threshold (in cells, derived or slid)
   const [streamThresholdCells, setStreamThresholdCells] = useState<number>(150);
   const [streamLinesWgs, setStreamLinesWgs] = useState<[number, number][][]>([]);
+  const [streamTotalFound, setStreamTotalFound] = useState<number>(0);
+  const [streamTruncated, setStreamTruncated] = useState<boolean>(false);
   const [waterBodies, setWaterBodies] = useState<WaterBodyStats[]>([]);
 
   // 4. Basin Delineation Mode
@@ -392,10 +395,9 @@ const WatershedAnalysis: React.FC = () => {
     setHillshadeImage(reprojectCanvasToWgs84(canvas, dem, selectedCRS.def, wgs84Bounds));
   }, [dem, selectedCRS.def, selectedCRS.code, wgs84Bounds]);
 
-  // Build log Flow Accumulation raster overlay when flowAccGrid updates
+  // Build log Flow Accumulation raster overlay only when active (avoids lag on big DEMs)
   useEffect(() => {
-    if (!dem || !flowAccGrid || !wgs84Bounds || !preprocessSummary) {
-      setFlowAccImage(null);
+    if (!dem || !flowAccGrid || !wgs84Bounds || !preprocessSummary || rasterOverlayMode !== 'flowacc') {
       return;
     }
 
@@ -437,7 +439,7 @@ const WatershedAnalysis: React.FC = () => {
         preserveOpaqueFeatures: true,
       })
     );
-  }, [dem, flowAccGrid, wgs84Bounds, preprocessSummary, streamThresholdCells, selectedCRS.def]);
+  }, [dem, flowAccGrid, wgs84Bounds, preprocessSummary, streamThresholdCells, rasterOverlayMode, selectedCRS.def]);
 
   // Convert raw worker watershed object into full WGS84 + morphometry WatershedStats
   const hydrateWorkerWatershed = (raw: any): WatershedStats | null => {
@@ -835,13 +837,16 @@ const WatershedAnalysis: React.FC = () => {
         }));
         setWaterBodies(hydratedWaterBodies);
 
-        // Immediately extract streams at current threshold
+        // Immediately extract streams using exact curve-recommended threshold
         const valid = Math.max(100, msg.summary.validCells);
-        const suggestedThresh = Math.max(
+        const fallbackThresh = Math.max(
           20,
           Math.min(Math.floor(msg.summary.maxFlowAccCells * 0.4), Math.round(valid * 0.008))
         );
+        const suggestedThresh = msg.summary.recommendedThresholdCells ?? fallbackThresh;
         setStreamThresholdCells(suggestedThresh);
+        setStreamTotalFound(0);
+        setStreamTruncated(false);
         worker.postMessage({ type: 'extract_streams', thresholdCells: suggestedThresh });
         return;
       }
@@ -852,6 +857,8 @@ const WatershedAnalysis: React.FC = () => {
             poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
         );
         setStreamLinesWgs(linesWgs);
+        setStreamTotalFound(msg.totalFound ?? linesWgs.length);
+        setStreamTruncated(Boolean(msg.truncated));
         return;
       }
 
@@ -879,6 +886,8 @@ const WatershedAnalysis: React.FC = () => {
             };
           })
         );
+        setStreamTotalFound(msg.totalFound ?? 0);
+        setStreamTruncated(Boolean(msg.truncated));
         return;
       }
 
@@ -890,6 +899,8 @@ const WatershedAnalysis: React.FC = () => {
           setWatersheds([hydrated]);
           setActiveWatershedId(hydrated.id);
         }
+        setStreamTotalFound(msg.streamTotalFound ?? 0);
+        setStreamTruncated(Boolean(msg.streamTruncated));
         return;
       }
 
@@ -901,6 +912,8 @@ const WatershedAnalysis: React.FC = () => {
           .filter((b: WatershedStats | null): b is WatershedStats => Boolean(b));
         setWatersheds(hydratedList);
         setActiveWatershedId(hydratedList[0]?.id ?? null);
+        setStreamTotalFound(msg.streamTotalFound ?? 0);
+        setStreamTruncated(Boolean(msg.streamTruncated));
         return;
       }
 
@@ -935,17 +948,15 @@ const WatershedAnalysis: React.FC = () => {
     );
   };
 
-  // Debounced stream network update when slider moves
-  useEffect(() => {
+  // Commit new stream threshold to worker (already debounced inside StreamThresholdControl)
+  const handleCommitStreamThreshold = (nextCells: number) => {
+    setStreamThresholdCells(nextCells);
     if (!preprocessSummary || !workerRef.current) return;
-    const timer = setTimeout(() => {
-      workerRef.current?.postMessage({
-        type: 'extract_streams',
-        thresholdCells: streamThresholdCells,
-      });
-    }, 120);
-    return () => clearTimeout(timer);
-  }, [streamThresholdCells, preprocessSummary]);
+    workerRef.current.postMessage({
+      type: 'extract_streams',
+      thresholdCells: nextCells,
+    });
+  };
 
   const triggerSingleWatershed = (lat: number, lon: number) => {
     if (!dem || !preprocessSummary || !workerRef.current) return;
@@ -1037,11 +1048,14 @@ const WatershedAnalysis: React.FC = () => {
   };
 
   const currentBasemap = BASEMAP_OPTIONS.find((b) => b.id === activeBasemap) || BASEMAP_OPTIONS[0];
-  const maxThresholdCells = preprocessSummary
-    ? Math.max(50, Math.floor(preprocessSummary.maxFlowAccCells * 0.75))
-    : 5000;
-  const thresholdAreaKm2 =
-    (streamThresholdCells * effectiveCellSizeM * effectiveCellSizeM) / 1e6;
+  const totalMainStreamCount = useMemo(
+    () => watersheds.reduce((s, w) => s + (w.mainStreamsWgs?.length ?? 0), 0),
+    [watersheds]
+  );
+  const totalTribStreamCount = useMemo(
+    () => watersheds.reduce((s, w) => s + (w.tributaryStreamsWgs?.length ?? 0), 0),
+    [watersheds]
+  );
 
   // SVG chart scaling for SCS-CN Hydrograph
   const hydrographChart = useMemo(() => {
@@ -1607,33 +1621,19 @@ const WatershedAnalysis: React.FC = () => {
                   </div>
                 )}
 
-                {/* Stream threshold slider */}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
-                    <span>Dere Ağı Eşiği</span>
-                    <span className="font-mono tabular-nums text-cyan-800">
-                      {streamThresholdCells.toLocaleString('tr-TR')} hcr ({thresholdAreaKm2.toFixed(3)} km²)
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={15}
-                    max={maxThresholdCells}
-                    step={Math.max(5, Math.round(maxThresholdCells / 80))}
-                    value={Math.min(maxThresholdCells, streamThresholdCells)}
-                    onChange={(e) => setStreamThresholdCells(Number(e.target.value))}
-                    className="w-full accent-cyan-700 cursor-pointer"
-                  />
-                  <div className="text-[10px] text-slate-500 flex justify-between font-mono tabular-nums">
-                    <span>Sık Dere Ağı</span>
-                    <span>
-                      {watersheds.length > 0
-                        ? `${watersheds.reduce((s, w) => s + (w.mainStreamsWgs?.length ?? 0), 0)} ana + ${watersheds.reduce((s, w) => s + (w.tributaryStreamsWgs?.length ?? 0), 0)} yan kol`
-                        : `${streamLinesWgs.length} kol`}
-                    </span>
-                    <span>Ana Akarsu</span>
-                  </div>
-                </div>
+                {/* Logarithmic Stream Threshold Control */}
+                <StreamThresholdControl
+                  value={streamThresholdCells}
+                  onCommit={handleCommitStreamThreshold}
+                  effectiveCellSizeM={effectiveCellSizeM}
+                  summary={preprocessSummary}
+                  mainCount={totalMainStreamCount}
+                  tribCount={totalTribStreamCount}
+                  rawStreamCount={streamLinesWgs.length}
+                  streamTotalFound={streamTotalFound}
+                  streamTruncated={streamTruncated}
+                  hasWatersheds={watersheds.length > 0}
+                />
 
                 {/* Raster Overlay Switch */}
                 <div className="space-y-1">
@@ -2327,6 +2327,7 @@ const WatershedAnalysis: React.FC = () => {
                 {/* Tributary Streams (Yan Dereler) across All Watersheds — Amber/Gold */}
                 {watersheds.map((ws) => {
                   const isSelected = ws.id === activeWatershed?.id;
+                  const attachTooltips = totalTribStreamCount <= 350;
                   return ws.tributaryStreamsWgs?.map((line, idx) => (
                     <React.Fragment key={`trib-${ws.id}-${idx}`}>
                       <Polyline
@@ -2340,18 +2341,21 @@ const WatershedAnalysis: React.FC = () => {
                       />
                       <Polyline
                         positions={line}
+                        interactive={attachTooltips}
                         pathOptions={{
                           color: '#f59e0b',
                           weight: isSelected ? 2.6 : 2.0,
                           opacity: isSelected ? 0.95 : 0.82,
                         }}
                       >
-                        <Tooltip sticky>
-                          <span className="text-xs font-semibold">
-                            Yan Dere #{idx + 1}
-                            {watersheds.length > 1 ? ` (${ws.label})` : ''}
-                          </span>
-                        </Tooltip>
+                        {attachTooltips && (
+                          <Tooltip sticky>
+                            <span className="text-xs font-semibold">
+                              Yan Dere #{idx + 1}
+                              {watersheds.length > 1 ? ` (${ws.label})` : ''}
+                            </span>
+                          </Tooltip>
+                        )}
                       </Polyline>
                     </React.Fragment>
                   ));

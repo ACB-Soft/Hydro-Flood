@@ -30,6 +30,14 @@ const BASIN_PALETTE = [
   '#9333ea',
 ];
 
+const MAX_STREAM_POLYLINES = 1200;
+
+interface StreamCurvePoint {
+  thresholdCells: number;
+  branchCount: number;
+  areaKm2: number;
+}
+
 interface WaterBodyRaw {
   id: string;
   kind: 'sea' | 'lake';
@@ -800,6 +808,19 @@ function computePreprocess(
   const landValidCells = Math.max(0, validCells - seaCellCount);
   const totalDrainageAreaKm2 = (landValidCells * effectiveCellSizeM * effectiveCellSizeM) / 1e6;
 
+  // Build exact O(N) log-spaced branch count curve so the UI can provide a smooth
+  // logarithmic slider, accurate branch count preview, smart presets, and safe floor.
+  const { streamCurve, minSafeThresholdCells, recommendedThresholdCells } =
+    buildStreamDensityCurve(
+      flowDir,
+      flowAcc,
+      waterMask,
+      width,
+      height,
+      maxFlowAccCells,
+      effectiveCellSizeM
+    );
+
   self.postMessage({
     type: 'preprocess_complete',
     flowAcc,
@@ -817,8 +838,157 @@ function computePreprocess(
       seaCellCount,
       lakeCellCount,
       waterBodyCount: waterBodies.length,
+      streamCurve,
+      minSafeThresholdCells,
+      recommendedThresholdCells,
+      maxStreamLimit: MAX_STREAM_POLYLINES,
     },
   });
+}
+
+function buildStreamDensityCurve(
+  flowDir: Uint8Array,
+  flowAcc: Float32Array,
+  waterMask: Uint8Array,
+  width: number,
+  height: number,
+  maxFlowAccCells: number,
+  effectiveCellSizeM: number
+): {
+  streamCurve: StreamCurvePoint[];
+  minSafeThresholdCells: number;
+  recommendedThresholdCells: number;
+} {
+  const total = width * height;
+  const maxThreshold = Math.max(50, Math.floor(maxFlowAccCells * 0.75));
+  const minBin = 10;
+  const numBins = 128;
+
+  const binValues: number[] = [];
+  for (let b = 0; b < numBins; b++) {
+    const val = Math.round(minBin * Math.pow(maxThreshold / minBin, b / (numBins - 1)));
+    if (binValues.length === 0 || val > binValues[binValues.length - 1]) {
+      binValues.push(val);
+    }
+  }
+  const B = binValues.length;
+  const diff = new Int32Array(B + 1);
+  const maxUpAcc = new Float32Array(total);
+
+  // Pass 1: maximum upstream land flowAcc feeding each cell
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const i = row + x;
+      if (waterMask[i] === 1 || flowAcc[i] <= 0) continue;
+      const k = d8DirToNeighborOffset(flowDir[i]);
+      if (k < 0) continue;
+      const nx = x + DX[k];
+      const ny = y + DY[k];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+      const ni = ny * width + nx;
+      if (waterMask[ni] === 1) continue;
+      if (flowAcc[i] > maxUpAcc[ni]) {
+        maxUpAcc[ni] = flowAcc[i];
+      }
+    }
+  }
+
+  // Pass 2: each land cell i is a headwater for the exact interval (maxUpAcc[i], flowAcc[i]]
+  const firstBin = binValues[0];
+  for (let i = 0; i < total; i++) {
+    if (waterMask[i] === 1) continue;
+    const acc = flowAcc[i];
+    if (acc < firstBin) continue;
+    const up = maxUpAcc[i];
+    if (up >= acc) continue;
+
+    // Smallest bin index with binValues[lo] > up
+    let l = 0;
+    let r = B;
+    while (l < r) {
+      const m = (l + r) >> 1;
+      if (binValues[m] > up) r = m;
+      else l = m + 1;
+    }
+    const lo = l;
+
+    // Largest bin index with binValues[hi] <= acc
+    l = lo;
+    r = B;
+    while (l < r) {
+      const m = (l + r) >> 1;
+      if (binValues[m] <= acc) l = m + 1;
+      else r = m;
+    }
+    const hi = l - 1;
+
+    if (lo <= hi && lo < B) {
+      diff[lo] += 1;
+      diff[hi + 1] -= 1;
+    }
+  }
+
+  const cellAreaKm2 = (effectiveCellSizeM * effectiveCellSizeM) / 1e6;
+  const rawCurve: StreamCurvePoint[] = [];
+  let running = 0;
+  for (let b = 0; b < B; b++) {
+    running += diff[b];
+    if (running > 0 || b === B - 1) {
+      rawCurve.push({
+        thresholdCells: binValues[b],
+        branchCount: Math.max(0, running),
+        areaKm2: binValues[b] * cellAreaKm2,
+      });
+    }
+  }
+
+  // Deduplicate adjacent flat branchCount plateaus? Keep endpoints so interpolation is crisp
+  const streamCurve: StreamCurvePoint[] = [];
+  for (let i = 0; i < rawCurve.length; i++) {
+    const pt = rawCurve[i];
+    const prev = rawCurve[i - 1];
+    const next = rawCurve[i + 1];
+    if (
+      i === 0 ||
+      i === rawCurve.length - 1 ||
+      !prev ||
+      !next ||
+      pt.branchCount !== prev.branchCount ||
+      pt.branchCount !== next.branchCount
+    ) {
+      streamCurve.push(pt);
+    }
+  }
+
+  // Lowest threshold that stays safely within MAX_STREAM_POLYLINES
+  let minSafeThresholdCells = minBin;
+  const safePt = streamCurve.find((p) => p.branchCount <= MAX_STREAM_POLYLINES);
+  if (safePt) {
+    minSafeThresholdCells = Math.max(minBin, safePt.thresholdCells);
+  } else if (streamCurve.length > 0) {
+    minSafeThresholdCells = streamCurve[streamCurve.length - 1].thresholdCells;
+  }
+  minSafeThresholdCells = Math.min(minSafeThresholdCells, maxThreshold);
+
+  // Recommended default: closest to ~80 branches (ideal visual clarity on any DEM size)
+  const targetDefaultBranches = 80;
+  let recommendedThresholdCells = minSafeThresholdCells;
+  let bestDiff = Infinity;
+  for (const pt of streamCurve) {
+    if (pt.thresholdCells < minSafeThresholdCells || pt.branchCount <= 0) continue;
+    const d = Math.abs(Math.log(Math.max(1, pt.branchCount) / targetDefaultBranches));
+    if (d < bestDiff) {
+      bestDiff = d;
+      recommendedThresholdCells = pt.thresholdCells;
+    }
+  }
+
+  return {
+    streamCurve,
+    minSafeThresholdCells,
+    recommendedThresholdCells,
+  };
 }
 
 function d8DirToNeighborOffset(code: number): number {
@@ -835,8 +1005,15 @@ function d8DirToNeighborOffset(code: number): number {
   }
 }
 
-function extractStreamPolylines(thresholdCells: number): Array<[number, number][]> {
-  if (!cachedState) return [];
+function extractStreamPolylines(
+  thresholdCells: number,
+  maxLines = MAX_STREAM_POLYLINES
+): {
+  polylines: Array<[number, number][]>;
+  totalFound: number;
+  truncated: boolean;
+} {
+  if (!cachedState) return { polylines: [], totalFound: 0, truncated: false };
   const { flowDir, flowAcc, waterMask, width, height } = cachedState;
   const total = width * height;
 
@@ -865,7 +1042,7 @@ function extractStreamPolylines(thresholdCells: number): Array<[number, number][
   }
 
   const traced = new Uint8Array(total);
-  const polylines: Array<[number, number][]> = [];
+  const candidates: Array<{ line: Array<[number, number]>; peakAcc: number }> = [];
 
   for (let i = 0; i < total; i++) {
     if (!isStream[i] || hasUpstreamStream[i] || traced[i]) continue;
@@ -873,10 +1050,12 @@ function extractStreamPolylines(thresholdCells: number): Array<[number, number][
     const line: Array<[number, number]> = [];
     let cur = i;
     let guard = 0;
+    let peakAcc = flowAcc[i] || 0;
     while (cur >= 0 && guard++ < width * height) {
       const cx = cur % width;
       const cy = (cur / width) | 0;
       line.push([cx + 0.5, cy + 0.5]);
+      if (flowAcc[cur] > peakAcc) peakAcc = flowAcc[cur];
 
       if (traced[cur]) break;
       traced[cur] = 1;
@@ -897,11 +1076,19 @@ function extractStreamPolylines(thresholdCells: number): Array<[number, number][
     }
 
     if (line.length >= 2) {
-      polylines.push(simplifyGridPolyline(line, 0.5));
+      candidates.push({ line, peakAcc });
     }
   }
 
-  return polylines;
+  const totalFound = candidates.length;
+  const truncated = totalFound > maxLines;
+  let selected = candidates;
+  if (truncated) {
+    selected = [...candidates].sort((a, b) => b.peakAcc - a.peakAcc).slice(0, maxLines);
+  }
+
+  const polylines = selected.map((c) => simplifyGridPolyline(c.line, 0.5));
+  return { polylines, totalFound, truncated };
 }
 
 function simplifyGridPolyline(pts: Array<[number, number]>, tol: number): Array<[number, number]> {
@@ -1113,13 +1300,16 @@ function classifyWatershedStreams(
   minX = 0,
   minY = 0,
   maxXArg?: number,
-  maxYArg?: number
+  maxYArg?: number,
+  maxTributaries = MAX_STREAM_POLYLINES
 ): {
   mainStreamsGrid: Array<[number, number][]>;
   tributaryStreamsGrid: Array<[number, number][]>;
+  totalTributaries: number;
+  truncated: boolean;
 } {
   if (!cachedState) {
-    return { mainStreamsGrid: [], tributaryStreamsGrid: [] };
+    return { mainStreamsGrid: [], tributaryStreamsGrid: [], totalTributaries: 0, truncated: false };
   }
   const { flowDir, flowAcc, waterMask, width, height } = cachedState;
   const maxX = maxXArg !== undefined ? maxXArg : width - 1;
@@ -1221,7 +1411,7 @@ function classifyWatershedStreams(
   }
 
   const tracedTrib = new Uint8Array(boxTotal);
-  const tributaryStreamsGrid: Array<[number, number][]> = [];
+  const candidates: Array<{ line: Array<[number, number]>; peakAcc: number }> = [];
 
   for (let y = minY; y <= maxY; y++) {
     for (let x = minX; x <= maxX; x++) {
@@ -1231,12 +1421,14 @@ function classifyWatershedStreams(
       const line: Array<[number, number]> = [];
       let tCur = y * width + x;
       let tGuard = 0;
+      let peakAcc = flowAcc[tCur] || 0;
       while (tCur >= 0 && tGuard++ < boxTotal) {
         const cx = tCur % width;
         const cy = (tCur / width) | 0;
         if (cx < minX || cx > maxX || cy < minY || cy > maxY) break;
         const cLi = (cy - minY) * boxW + (cx - minX);
         line.push([cx + 0.5, cy + 0.5]);
+        if (flowAcc[tCur] > peakAcc) peakAcc = flowAcc[tCur];
 
         if (isMainStem[cLi] || tracedTrib[cLi]) break;
         tracedTrib[cLi] = 1;
@@ -1253,12 +1445,19 @@ function classifyWatershedStreams(
       }
 
       if (line.length >= 2) {
-        tributaryStreamsGrid.push(simplifyGridPolyline(line, 0.35));
+        candidates.push({ line, peakAcc });
       }
     }
   }
 
-  return { mainStreamsGrid, tributaryStreamsGrid };
+  const totalTributaries = candidates.length;
+  const truncated = totalTributaries > maxTributaries;
+  const selected = truncated
+    ? [...candidates].sort((a, b) => b.peakAcc - a.peakAcc).slice(0, maxTributaries)
+    : candidates;
+  const tributaryStreamsGrid = selected.map((c) => simplifyGridPolyline(c.line, 0.35));
+
+  return { mainStreamsGrid, tributaryStreamsGrid, totalTributaries, truncated };
 }
 
 function rasterizePolygonGrid(width: number, height: number, polygon: Array<[number, number]>): Uint8Array {
@@ -1324,7 +1523,8 @@ function analyzeSingleWatershedFromOutlet(
   color: string,
   thresholdCells = 100,
   clickedX?: number,
-  clickedY?: number
+  clickedY?: number,
+  maxTributaries = MAX_STREAM_POLYLINES
 ) {
   if (!cachedState) return null;
   const { rawDem, filledDem, flowDir, slopePct, waterMask, width, height, effectiveCellSizeM } = cachedState;
@@ -1452,22 +1652,26 @@ function analyzeSingleWatershedFromOutlet(
       ? Math.hypot(snapX - clickedX, snapY - clickedY) * effectiveCellSizeM
       : undefined;
 
-  const { mainStreamsGrid, tributaryStreamsGrid } = classifyWatershedStreams(
-    mask,
-    1,
-    outletIdx,
-    childMask,
-    thresholdCells,
-    minX,
-    minY,
-    maxX,
-    maxY
-  );
+  const { mainStreamsGrid, tributaryStreamsGrid, totalTributaries, truncated } =
+    classifyWatershedStreams(
+      mask,
+      1,
+      outletIdx,
+      childMask,
+      thresholdCells,
+      minX,
+      minY,
+      maxX,
+      maxY,
+      maxTributaries
+    );
 
   return {
     mask,
     outletIdx,
     bounds: { minX, minY, maxX, maxY },
+    streamTotalFound: mainStreamsGrid.length + totalTributaries,
+    streamTruncated: truncated,
     watershed: {
       id,
       label,
@@ -1516,7 +1720,7 @@ self.onmessage = function (e: MessageEvent) {
     }
 
     if (msg.type === 'extract_streams') {
-      const thresh = Number(msg.thresholdCells) || 100;
+      const thresh = Math.max(2, Number(msg.thresholdCells) || 100);
       if (
         cachedState &&
         cachedState.basinOwner &&
@@ -1524,6 +1728,8 @@ self.onmessage = function (e: MessageEvent) {
         cachedState.tracedBasins &&
         cachedState.tracedBasins.length > 0
       ) {
+        const basinCount = cachedState.tracedBasins.length;
+        const perBasinCap = Math.max(15, Math.floor(MAX_STREAM_POLYLINES / Math.max(1, basinCount)));
         const streamsById: Record<
           string,
           {
@@ -1531,9 +1737,11 @@ self.onmessage = function (e: MessageEvent) {
             tributaryStreamsGrid: Array<[number, number][]>;
           }
         > = {};
-        for (let bIdx = 0; bIdx < cachedState.tracedBasins.length; bIdx++) {
+        let totalFound = 0;
+        let truncated = false;
+        for (let bIdx = 0; bIdx < basinCount; bIdx++) {
           const tb = cachedState.tracedBasins[bIdx];
-          streamsById[tb.id] = classifyWatershedStreams(
+          const res = classifyWatershedStreams(
             cachedState.basinOwner,
             bIdx,
             tb.outletIdx,
@@ -1542,18 +1750,32 @@ self.onmessage = function (e: MessageEvent) {
             tb.minX,
             tb.minY,
             tb.maxX,
-            tb.maxY
+            tb.maxY,
+            basinCount === 1 ? MAX_STREAM_POLYLINES : perBasinCap
           );
+          totalFound += res.mainStreamsGrid.length + res.totalTributaries;
+          if (res.truncated) truncated = true;
+          streamsById[tb.id] = {
+            mainStreamsGrid: res.mainStreamsGrid,
+            tributaryStreamsGrid: res.tributaryStreamsGrid,
+          };
         }
         self.postMessage({
           type: 'watershed_streams_extracted',
           streamsById,
+          totalFound,
+          truncated,
         });
         return;
       }
 
-      const streamPolylinesGrid = extractStreamPolylines(thresh);
-      self.postMessage({ type: 'streams_extracted', streamPolylinesGrid });
+      const { polylines, totalFound, truncated } = extractStreamPolylines(thresh, MAX_STREAM_POLYLINES);
+      self.postMessage({
+        type: 'streams_extracted',
+        streamPolylinesGrid: polylines,
+        totalFound,
+        truncated,
+      });
       return;
     }
 
@@ -1628,7 +1850,12 @@ self.onmessage = function (e: MessageEvent) {
         cachedState.activeChildMask = childMask;
       }
 
-      self.postMessage({ type: 'watershed_traced', watershed: result?.watershed ?? null });
+      self.postMessage({
+        type: 'watershed_traced',
+        watershed: result?.watershed ?? null,
+        streamTotalFound: result?.streamTotalFound ?? 0,
+        streamTruncated: result?.streamTruncated ?? false,
+      });
       return;
     }
 
@@ -1735,8 +1962,11 @@ self.onmessage = function (e: MessageEvent) {
       }> = [];
 
       const studyTotal = outlets.filter((o) => o.studyOverlap > 0).length;
+      const perBasinCap = Math.max(15, Math.floor(MAX_STREAM_POLYLINES / Math.max(1, topOutlets.length)));
       let studyCounter = 0;
       let otherCounter = 0;
+      let streamTotalFound = 0;
+      let streamTruncated = false;
 
       for (let idx = 0; idx < topOutlets.length; idx++) {
         const item = topOutlets[idx];
@@ -1753,7 +1983,10 @@ self.onmessage = function (e: MessageEvent) {
           basinId,
           label,
           BASIN_PALETTE[idx % BASIN_PALETTE.length],
-          thresh
+          thresh,
+          undefined,
+          undefined,
+          topOutlets.length === 1 ? MAX_STREAM_POLYLINES : perBasinCap
         );
         if (res && (res.watershed.cellCount >= minCells || isStudyBasin)) {
           const bOwnerIdx = basins.length;
@@ -1769,6 +2002,8 @@ self.onmessage = function (e: MessageEvent) {
             outletIdx: res.outletIdx,
             ...res.bounds,
           });
+          streamTotalFound += res.streamTotalFound;
+          if (res.streamTruncated) streamTruncated = true;
           basins.push(res.watershed);
         }
       }
@@ -1782,6 +2017,8 @@ self.onmessage = function (e: MessageEvent) {
         basins,
         totalOutletsFound: outlets.length,
         filteredByStudyArea: false,
+        streamTotalFound,
+        streamTruncated,
       });
     }
   } catch (err: any) {
