@@ -84,6 +84,8 @@ export interface DamReservoirResult {
   abutsClosed: boolean;
   hasRimSpillRisk: boolean;
   rimSpillElevM?: number;
+  maxSafeHeightM?: number;
+  usedContainedFallback?: boolean;
   spillPointWgs?: [number, number];
   damAxisWgs: [number, number][];
   polygonsWgs: [number, number][][];

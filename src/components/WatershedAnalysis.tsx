@@ -1001,6 +1001,8 @@ const WatershedAnalysis: React.FC = () => {
             abutsClosed: Boolean(rawRes.abutsClosed),
             hasRimSpillRisk: Boolean(rawRes.hasRimSpillRisk),
             rimSpillElevM: rawRes.rimSpillElevM,
+            maxSafeHeightM: rawRes.maxSafeHeightM,
+            usedContainedFallback: Boolean(rawRes.usedContainedFallback),
             spillPointWgs: rawRes.spillGrid
               ? gridCoordToWgs84(
                   rawRes.spillGrid[0],
@@ -2566,13 +2568,29 @@ const WatershedAnalysis: React.FC = () => {
                     activeDamReservoir.rimSpillElevM !== undefined && (
                       <div className="bg-rose-50 border border-rose-200 rounded-lg p-2 text-[10px] text-rose-900 flex items-start gap-1.5 leading-snug">
                         <AlertTriangle size={12} className="text-rose-700 shrink-0 mt-0.5" />
-                        <span>
-                          Havza kenarında{' '}
-                          <strong className="font-mono tabular-nums">
-                            {activeDamReservoir.rimSpillElevM.toFixed(1)} m
-                          </strong>{' '}
-                          kotunda yan gedik taşma riski tespit edildi.
-                        </span>
+                        <div className="space-y-0.5">
+                          <div>
+                            Havza kenarında{' '}
+                            <strong className="font-mono tabular-nums">
+                              {activeDamReservoir.rimSpillElevM.toFixed(1)} m
+                            </strong>{' '}
+                            kotunda yan gedik taşma riski tespit edildi.
+                          </div>
+                          {activeDamReservoir.maxSafeHeightM !== undefined && (
+                            <div className="text-rose-800">
+                              Maks. güvenli sed yüksekliği:{' '}
+                              <strong className="font-mono tabular-nums">
+                                ~{activeDamReservoir.maxSafeHeightM.toFixed(1)} m
+                              </strong>
+                            </div>
+                          )}
+                          {activeDamReservoir.usedContainedFallback && (
+                            <div className="text-[9px] text-rose-700/90">
+                              Su sınırı aşacağından hacim ve alan havza içi tutulan göle göre
+                              hesaplandı.
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
 
