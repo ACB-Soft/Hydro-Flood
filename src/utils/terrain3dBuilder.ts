@@ -6,7 +6,7 @@ import {
   RoutingResult,
   loadDEM,
 } from './OneDEngine';
-import { WaterBodyStats } from './watershedHydrology';
+import { DamReservoirResult, WaterBodyStats } from './watershedHydrology';
 
 export interface StaticDEMInput {
   data: Float32Array;
@@ -1464,5 +1464,149 @@ export function buildWaterBodyMesh(
     wetVertexCount,
     maxDepth: 0,
     floodAreaM2: totalAreaM2,
+  };
+}
+
+/**
+ * Builds a flat horizontal, depth-colored 3D water surface mesh for a simulated dam reservoir.
+ */
+export function buildReservoirWaterMesh(
+  grid: Terrain3DGrid,
+  reservoir: DamReservoirResult
+): StaticWaterMeshResult {
+  const { gridW, gridH, elevations, minElev, metersToWorld, worldWidth, worldDepth } = grid;
+  const totalVerts = gridW * gridH;
+  const wetMask = new Uint8Array(totalVerts);
+  const crestElev = reservoir.crestElevM;
+  let wetVertexCount = 0;
+
+  for (const ring of reservoir.polygonsWgs) {
+    if (!ring || ring.length < 3) continue;
+    const polyPx = ring.map(([lat, lon]) => wgs84ToTerrainGridPixel(grid, lat, lon));
+    let minPy = Infinity;
+    let maxPy = -Infinity;
+    for (let i = 0; i < polyPx.length; i++) {
+      if (polyPx[i][1] < minPy) minPy = polyPx[i][1];
+      if (polyPx[i][1] > maxPy) maxPy = polyPx[i][1];
+    }
+    const startY = Math.max(0, Math.floor(minPy));
+    const endY = Math.min(gridH - 1, Math.ceil(maxPy));
+    const numEdges = polyPx.length;
+
+    for (let y = startY; y <= endY; y++) {
+      const py = y + 0.01;
+      const xs: number[] = [];
+      for (let i = 0; i < numEdges; i++) {
+        const [x1, y1] = polyPx[i];
+        const [x2, y2] = polyPx[(i + 1) % numEdges];
+        if ((y1 <= py && y2 > py) || (y2 <= py && y1 > py)) {
+          xs.push(x1 + ((py - y1) * (x2 - x1)) / (y2 - y1));
+        }
+      }
+      xs.sort((a, b) => a - b);
+      for (let j = 0; j < xs.length - 1; j += 2) {
+        const xStart = Math.max(0, Math.floor(xs[j]));
+        const xEnd = Math.min(gridW - 1, Math.ceil(xs[j + 1]));
+        for (let x = xStart; x <= xEnd; x++) {
+          const idx = y * gridW + x;
+          if (isNaN(elevations[idx])) continue;
+          if (elevations[idx] <= crestElev + 1.5 && wetMask[idx] === 0) {
+            wetMask[idx] = 1;
+            wetVertexCount++;
+          }
+        }
+      }
+    }
+  }
+
+  if (wetVertexCount === 0) {
+    return { buffers: null, wetVertexCount: 0, maxDepth: 0, floodAreaM2: 0 };
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const colors = new Float32Array(totalVerts * 3);
+  const waterY = (crestElev - minElev) * metersToWorld;
+  const featherOffset = Math.max(0.02, 0.08 * metersToWorld);
+
+  for (let y = 0; y < gridH; y++) {
+    const wz = (y / Math.max(1, gridH - 1) - 0.5) * worldDepth;
+    const rowOff = y * gridW;
+    for (let x = 0; x < gridW; x++) {
+      const i = rowOff + x;
+      const wx = (x / Math.max(1, gridW - 1) - 0.5) * worldWidth;
+      const terrElev = elevations[i];
+      const valid = !isNaN(terrElev);
+
+      positions[i * 3] = wx;
+      positions[i * 3 + 2] = wz;
+
+      if (valid && wetMask[i] === 1) {
+        const depth = Math.max(0.15, crestElev - terrElev);
+        positions[i * 3 + 1] = waterY;
+        const [r, g, b] = sampleWaterDepthColor(depth * 0.25); // richer gradient across deeper reservoirs
+        colors[i * 3] = r;
+        colors[i * 3 + 1] = g;
+        colors[i * 3 + 2] = b;
+      } else {
+        positions[i * 3 + 1] = valid
+          ? (terrElev - minElev) * metersToWorld - featherOffset
+          : -10;
+        const [r, g, b] = sampleWaterDepthColor(0.2);
+        colors[i * 3] = r;
+        colors[i * 3 + 1] = g;
+        colors[i * 3 + 2] = b;
+      }
+    }
+  }
+
+  const tempIndices = new Uint32Array((gridW - 1) * (gridH - 1) * 6);
+  let idxCount = 0;
+
+  for (let y = 0; y < gridH - 1; y++) {
+    const r0 = y * gridW;
+    const r1 = (y + 1) * gridW;
+    for (let x = 0; x < gridW - 1; x++) {
+      const tl = r0 + x;
+      const tr = tl + 1;
+      const bl = r1 + x;
+      const br = bl + 1;
+
+      if (
+        !isNaN(elevations[tl]) &&
+        !isNaN(elevations[tr]) &&
+        !isNaN(elevations[bl]) &&
+        (wetMask[tl] === 1 || wetMask[tr] === 1 || wetMask[bl] === 1)
+      ) {
+        tempIndices[idxCount++] = tl;
+        tempIndices[idxCount++] = bl;
+        tempIndices[idxCount++] = tr;
+      }
+      if (
+        !isNaN(elevations[tr]) &&
+        !isNaN(elevations[bl]) &&
+        !isNaN(elevations[br]) &&
+        (wetMask[tr] === 1 || wetMask[bl] === 1 || wetMask[br] === 1)
+      ) {
+        tempIndices[idxCount++] = tr;
+        tempIndices[idxCount++] = bl;
+        tempIndices[idxCount++] = br;
+      }
+    }
+  }
+
+  return {
+    buffers:
+      idxCount > 0
+        ? {
+            positions,
+            colors,
+            indices: tempIndices.slice(0, idxCount),
+            vertexCount: totalVerts,
+            triangleCount: idxCount / 3,
+          }
+        : null,
+    wetVertexCount,
+    maxDepth: reservoir.maxDepthM,
+    floodAreaM2: reservoir.surfaceAreaM2,
   };
 }

@@ -2169,6 +2169,295 @@ self.onmessage = function (e: MessageEvent) {
         streamTotalFound,
         streamTruncated,
       });
+      return;
+    }
+
+    if (msg.type === 'simulate_reservoir') {
+      if (!cachedState) throw new Error('Ön işleme verisi bulunamadı.');
+      const watershedId = String(msg.watershedId || '');
+      const damHeightM = Math.max(0.5, Math.min(500, Number(msg.damHeightM) || 20));
+      const tracedBasins = cachedState.tracedBasins;
+      const basinOwner = cachedState.basinOwner;
+      if (!tracedBasins || !basinOwner || tracedBasins.length === 0) {
+        throw new Error('Önce bir havza veya dere alt havzası belirleyin.');
+      }
+
+      const bIdx = tracedBasins.findIndex((tb) => tb.id === watershedId);
+      const targetIdx = bIdx >= 0 ? bIdx : 0;
+      const tb = tracedBasins[targetIdx];
+      const { rawDem, filledDem, flowDir, flowAcc, waterMask, width, height, effectiveCellSizeM } =
+        cachedState;
+      const total = width * height;
+      const outletIdx = tb.outletIdx;
+      const outX = outletIdx % width;
+      const outY = (outletIdx / width) | 0;
+
+      const baseElevM = isValidElev(rawDem[outletIdx]) ? rawDem[outletIdx] : filledDem[outletIdx];
+      const crestElevM = baseElevM + damHeightM;
+
+      // 1. Estimate smoothed valley flow direction at outletIdx (average upstream stem vector + downstream vector)
+      let vx = 0;
+      let vy = 0;
+      const downK = d8DirToNeighborOffset(flowDir[outletIdx]);
+      if (downK >= 0) {
+        vx += DX[downK] * 1.5;
+        vy += DY[downK] * 1.5;
+      }
+
+      const activeChildMask =
+        cachedState.activeChildMask || buildReverseAdjacency(flowDir, width, height).childMask;
+      let stemCur = outletIdx;
+      for (let step = 0; step < 5; step++) {
+        const sx = stemCur % width;
+        const sy = (stemCur / width) | 0;
+        const cm = activeChildMask[stemCur];
+        let bestChild = -1;
+        let bestAcc = -1;
+        let bestDx = 0;
+        let bestDy = 0;
+        for (let revK = 0; revK < 8; revK++) {
+          if ((cm & (1 << revK)) === 0) continue;
+          const nx = sx + DX[revK];
+          const ny = sy + DY[revK];
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+          const ni = ny * width + nx;
+          if (basinOwner[ni] !== targetIdx || waterMask[ni] === 1) continue;
+          if (flowAcc[ni] > bestAcc) {
+            bestAcc = flowAcc[ni];
+            bestChild = ni;
+            // Flow moves FROM child TO stemCur
+            bestDx = -DX[revK];
+            bestDy = -DY[revK];
+          }
+        }
+        if (bestChild < 0) break;
+        const len = Math.hypot(bestDx, bestDy) || 1;
+        vx += bestDx / len;
+        vy += bestDy / len;
+        stemCur = bestChild;
+      }
+
+      let vLen = Math.hypot(vx, vy);
+      if (vLen < 1e-4) {
+        vx = 1;
+        vy = 0;
+        vLen = 1;
+      }
+      const dirX = vx / vLen;
+      const dirY = vy / vLen;
+      // Perpendicular dam crest axis
+      const perpX = -dirY;
+      const perpY = dirX;
+
+      // Bilinear elevation sampler on rawDem (continuous grid coordinates)
+      const sampleElev = (gx: number, gy: number): number => {
+        const ix = Math.max(0, Math.min(width - 1, Math.round(gx - 0.5)));
+        const iy = Math.max(0, Math.min(height - 1, Math.round(gy - 0.5)));
+        const val = rawDem[iy * width + ix];
+        if (isValidElev(val)) return val;
+        const fVal = filledDem[iy * width + ix];
+        return isValidElev(fVal) ? fVal : NaN;
+      };
+
+      // 2. March along +/- perp to locate left and right valley abutments at crestElevM
+      const maxAxisCells = Math.max(12, Math.min(260, Math.round(2500 / effectiveCellSizeM)));
+      const marchAbutment = (sign: 1 | -1): { point: [number, number]; closed: boolean } => {
+        let prevGx = outX + 0.5;
+        let prevGy = outY + 0.5;
+        let prevElev = baseElevM;
+        const stepSize = 0.5;
+        const maxSteps = Math.round(maxAxisCells / stepSize);
+        for (let s = 1; s <= maxSteps; s++) {
+          const gx = outX + 0.5 + sign * perpX * (s * stepSize);
+          const gy = outY + 0.5 + sign * perpY * (s * stepSize);
+          if (gx < 0.5 || gx >= width - 0.5 || gy < 0.5 || gy >= height - 0.5) {
+            return { point: [prevGx, prevGy], closed: false };
+          }
+          const e = sampleElev(gx, gy);
+          if (Number.isNaN(e)) {
+            return { point: [prevGx, prevGy], closed: false };
+          }
+          if (e >= crestElevM) {
+            // Linear interpolate exact abutment tie-in coordinate
+            const denom = e - prevElev;
+            const t = denom > 1e-4 ? Math.max(0, Math.min(1, (crestElevM - prevElev) / denom)) : 1;
+            return {
+              point: [prevGx + (gx - prevGx) * t, prevGy + (gy - prevGy) * t],
+              closed: true,
+            };
+          }
+          prevGx = gx;
+          prevGy = gy;
+          prevElev = e;
+        }
+        return { point: [prevGx, prevGy], closed: false };
+      };
+
+      const leftAbut = marchAbutment(-1);
+      const rightAbut = marchAbutment(1);
+      const abutsClosed = leftAbut.closed && rightAbut.closed;
+      const damLengthM =
+        Math.hypot(rightAbut.point[0] - leftAbut.point[0], rightAbut.point[1] - leftAbut.point[1]) *
+        effectiveCellSizeM;
+
+      // 3. BFS flood fill strictly inside the watershed mask below crestElevM
+      const mask = new Uint8Array(total);
+      const queue = new Int32Array(total);
+      let qHead = 0;
+      let qTail = 0;
+
+      const cellAreaM2 = effectiveCellSizeM * effectiveCellSizeM;
+      let cellCount = 0;
+      let volumeM3 = 0;
+      let maxDepthM = 0;
+      let maxDistM = 0;
+      let minX = width;
+      let minY = height;
+      let maxX = 0;
+      let maxY = 0;
+      let rimSpillElevM = Infinity;
+      let spillCellIdx = -1;
+      const elevSamples: number[] = [];
+
+      // Seed outlet cell (and if outlet is right at crest, keep strictly empty)
+      if (baseElevM < crestElevM && waterMask[outletIdx] !== 1) {
+        mask[outletIdx] = 1;
+        queue[qTail++] = outletIdx;
+      }
+
+      const damExclusionCells = Math.max(3, Math.round(60 / effectiveCellSizeM));
+
+      while (qHead < qTail) {
+        const idx = queue[qHead++];
+        const x = idx % width;
+        const y = (idx / width) | 0;
+        const elev = isValidElev(rawDem[idx]) ? rawDem[idx] : filledDem[idx];
+        const depth = Math.max(0, crestElevM - elev);
+
+        cellCount++;
+        volumeM3 += depth * cellAreaM2;
+        if (depth > maxDepthM) maxDepthM = depth;
+        elevSamples.push(elev);
+
+        const distM = Math.hypot(x - outX, y - outY) * effectiveCellSizeM;
+        if (distM > maxDistM) maxDistM = distM;
+
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+
+        for (let k = 0; k < 8; k++) {
+          const nx = x + DX[k];
+          const ny = y + DY[k];
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+            if (distM > damExclusionCells * effectiveCellSizeM) {
+              if (elev < rimSpillElevM) {
+                rimSpillElevM = elev;
+                spillCellIdx = idx;
+              }
+            }
+            continue;
+          }
+          const ni = ny * width + nx;
+          if (waterMask[ni] === 1) continue;
+          const nElev = rawDem[ni];
+          if (!isValidElev(nElev)) continue;
+
+          if (basinOwner[ni] === targetIdx) {
+            if (!mask[ni] && nElev < crestElevM) {
+              mask[ni] = 1;
+              queue[qTail++] = ni;
+            }
+          } else {
+            // Check for side-saddle / rim spill into neighboring watershed (skip cells immediately downstream of the dam)
+            const relX = nx - outX;
+            const relY = ny - outY;
+            const distFromDamCells = Math.hypot(relX, relY);
+            if (distFromDamCells > damExclusionCells && nElev < rimSpillElevM) {
+              rimSpillElevM = nElev;
+              spillCellIdx = ni;
+            }
+          }
+        }
+      }
+
+      const polygonsGrid =
+        cellCount > 0
+          ? traceMaskPolygons(
+              (x, y) => x >= 0 && x < width && y >= 0 && y < height && mask[y * width + x] === 1,
+              minX,
+              minY,
+              maxX,
+              maxY
+            )
+          : [];
+
+      // 4. Compute exact Elevation–Area–Volume storage curve from baseElevM up to crestElevM
+      const numSteps = 18;
+      const storageCurve: Array<{
+        heightM: number;
+        elevM: number;
+        areaHa: number;
+        volumeMillionM3: number;
+      }> = [];
+      for (let s = 0; s <= numSteps; s++) {
+        const frac = s / numSteps;
+        const h = damHeightM * frac;
+        const levelElev = baseElevM + h;
+        let wetCount = 0;
+        let volM3 = 0;
+        for (let i = 0; i < elevSamples.length; i++) {
+          const e = elevSamples[i];
+          if (e < levelElev) {
+            wetCount++;
+            volM3 += (levelElev - e) * cellAreaM2;
+          }
+        }
+        storageCurve.push({
+          heightM: Number(h.toFixed(2)),
+          elevM: Number(levelElev.toFixed(2)),
+          areaHa: (wetCount * cellAreaM2) / 10000,
+          volumeMillionM3: volM3 / 1e6,
+        });
+      }
+
+      const surfaceAreaM2 = cellCount * cellAreaM2;
+      const hasRimSpillRisk = Number.isFinite(rimSpillElevM) && rimSpillElevM < crestElevM;
+
+      self.postMessage({
+        type: 'reservoir_simulated',
+        reservoir: {
+          watershedId: tb.id,
+          damHeightM,
+          baseElevM,
+          crestElevM,
+          cellCount,
+          surfaceAreaM2,
+          surfaceAreaHa: surfaceAreaM2 / 10000,
+          surfaceAreaKm2: surfaceAreaM2 / 1e6,
+          volumeM3,
+          volumeMillionM3: volumeM3 / 1e6,
+          maxDepthM,
+          meanDepthM: surfaceAreaM2 > 0 ? volumeM3 / surfaceAreaM2 : 0,
+          reservoirLengthM: maxDistM,
+          damLengthM,
+          abutsClosed,
+          hasRimSpillRisk,
+          rimSpillElevM: hasRimSpillRisk ? rimSpillElevM : undefined,
+          spillGrid:
+            hasRimSpillRisk && spillCellIdx >= 0
+              ? ([(spillCellIdx % width) + 0.5, ((spillCellIdx / width) | 0) + 0.5] as [
+                  number,
+                  number,
+                ])
+              : undefined,
+          damAxisGrid: [leftAbut.point, rightAbut.point],
+          polygonsGrid,
+          storageCurve,
+        },
+      });
+      return;
     }
   } catch (err: any) {
     self.postMessage({ type: 'error', error: err?.message || 'Havza hesaplama hatası.' });

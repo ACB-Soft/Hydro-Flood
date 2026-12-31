@@ -21,6 +21,7 @@ import {
   RoutingResult,
 } from '../utils/OneDEngine';
 import {
+  DamReservoirResult,
   WaterBodyStats,
   WatershedStats,
 } from '../utils/watershedHydrology';
@@ -30,6 +31,7 @@ import {
   Terrain3DGrid,
   build1DWaterMeshForResults,
   buildDrapedBoundaryRibbonBuffers,
+  buildReservoirWaterMesh,
   buildStaticWaterMesh,
   buildTerrainGridFromFile,
   buildTerrainGridFromStaticDEM,
@@ -67,6 +69,7 @@ export interface Terrain3DViewProps {
   waterBodies?: WaterBodyStats[];
   rawStreamLinesWgs?: [number, number][][];
   showLongestPath?: boolean;
+  damReservoir?: DamReservoirResult | null;
   onSelectWatershed?: (id: string) => void;
 
   // 1D Dynamic Analysis Inputs
@@ -223,6 +226,169 @@ function createStructureGroup(
   return group;
 }
 
+function createDamEmbankmentGroup(
+  terrainGrid: Terrain3DGrid,
+  reservoir: DamReservoirResult
+): THREE.Group | null {
+  if (!reservoir.damAxisWgs || reservoir.damAxisWgs.length < 2) return null;
+  const pA = wgs84ToWorldPoint(
+    terrainGrid,
+    reservoir.damAxisWgs[0][0],
+    reservoir.damAxisWgs[0][1],
+    reservoir.baseElevM
+  );
+  const pB = wgs84ToWorldPoint(
+    terrainGrid,
+    reservoir.damAxisWgs[1][0],
+    reservoir.damAxisWgs[1][1],
+    reservoir.baseElevM
+  );
+  if (!pA || !pB) return null;
+
+  const ax = pA[0];
+  const az = pA[2];
+  const bx = pB[0];
+  const bz = pB[2];
+  const dx = bx - ax;
+  const dz = bz - az;
+  const spanWorld = Math.hypot(dx, dz);
+  if (spanWorld < 0.05) return null;
+
+  const nx = -dz / spanWorld;
+  const nz = dx / spanWorld;
+
+  const crestY = (reservoir.crestElevM - terrainGrid.minElev) * terrainGrid.metersToWorld;
+  const topY = crestY + Math.max(0.03, 0.35 * terrainGrid.metersToWorld);
+  const crestHalfW = Math.max(0.32, (reservoir.damHeightM * 0.16 + 3.5) * terrainGrid.metersToWorld);
+  const baseHalfW = crestHalfW + Math.max(0.55, reservoir.damHeightM * 0.42 * terrainGrid.metersToWorld);
+
+  const segs = 24;
+  const bodyPos: number[] = [];
+  const bodyIdx: number[] = [];
+  const roadPos: number[] = [];
+  const roadIdx: number[] = [];
+  const railLPos: number[] = [];
+  const railRPos: number[] = [];
+  const railIdx: number[] = [];
+
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const cx = ax + dx * t;
+    const cz = az + dz * t;
+    const [lat, lon] = worldXZToLatLon(terrainGrid, cx, cz);
+    const [gx, gy] = wgs84ToTerrainGridPixel(terrainGrid, lat, lon);
+    const terrElev = sampleElevationAtGrid(terrainGrid, gx, gy);
+    const safeElev = terrElev !== null ? terrElev : reservoir.baseElevM;
+    const botElev = Math.min(safeElev, reservoir.crestElevM) - Math.max(2.0, reservoir.damHeightM * 0.18);
+    const botY = (botElev - terrainGrid.minElev) * terrainGrid.metersToWorld;
+
+    // 4 vertices per cross-section: 0=baseL, 1=crestL, 2=crestR, 3=baseR
+    bodyPos.push(
+      cx + nx * baseHalfW, botY, cz + nz * baseHalfW,
+      cx + nx * crestHalfW, topY, cz + nz * crestHalfW,
+      cx - nx * crestHalfW, topY, cz - nz * crestHalfW,
+      cx - nx * baseHalfW, botY, cz - nz * baseHalfW
+    );
+
+    const roadY = topY + 0.025;
+    roadPos.push(
+      cx + nx * (crestHalfW * 0.88), roadY, cz + nz * (crestHalfW * 0.88),
+      cx - nx * (crestHalfW * 0.88), roadY, cz - nz * (crestHalfW * 0.88)
+    );
+
+    const railH = Math.max(0.08, 0.8 * terrainGrid.metersToWorld);
+    const rW = Math.max(0.05, crestHalfW * 0.14);
+    railLPos.push(
+      cx + nx * crestHalfW, topY, cz + nz * crestHalfW,
+      cx + nx * (crestHalfW - rW), topY + railH, cz + nz * (crestHalfW - rW)
+    );
+    railRPos.push(
+      cx - nx * crestHalfW, topY, cz - nz * crestHalfW,
+      cx - nx * (crestHalfW - rW), topY + railH, cz - nz * (crestHalfW - rW)
+    );
+
+    if (i < segs) {
+      const a = i * 4;
+      const b = (i + 1) * 4;
+      // Left battered face (0-1)
+      bodyIdx.push(a, b, a + 1, a + 1, b, b + 1);
+      // Right battered face (2-3)
+      bodyIdx.push(a + 2, b + 2, a + 3, a + 3, b + 2, b + 3);
+      // Top cap under road (1-2)
+      bodyIdx.push(a + 1, b + 1, a + 2, a + 2, b + 1, b + 2);
+
+      const ra = i * 2;
+      const rb = (i + 1) * 2;
+      roadIdx.push(ra, rb, ra + 1, ra + 1, rb, rb + 1);
+      railIdx.push(ra, rb, ra + 1, ra + 1, rb, rb + 1);
+    }
+  }
+
+  // End caps
+  bodyIdx.push(0, 1, 2, 0, 2, 3);
+  const last = segs * 4;
+  bodyIdx.push(last, last + 2, last + 1, last, last + 3, last + 2);
+
+  const group = new THREE.Group();
+
+  const bodyGeo = new THREE.BufferGeometry();
+  bodyGeo.setAttribute('position', new THREE.Float32BufferAttribute(bodyPos, 3));
+  bodyGeo.setIndex(bodyIdx);
+  bodyGeo.computeVertexNormals();
+  const bodyMesh = new THREE.Mesh(
+    bodyGeo,
+    new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      roughness: 0.86,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+    })
+  );
+  bodyMesh.renderOrder = 11;
+  group.add(bodyMesh);
+
+  const roadGeo = new THREE.BufferGeometry();
+  roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadPos, 3));
+  roadGeo.setIndex(roadIdx);
+  roadGeo.computeVertexNormals();
+  const roadMesh = new THREE.Mesh(
+    roadGeo,
+    new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      roughness: 0.52,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    })
+  );
+  roadMesh.renderOrder = 12;
+  group.add(roadMesh);
+
+  const railMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    roughness: 0.42,
+    metalness: 0.12,
+    side: THREE.DoubleSide,
+  });
+
+  const railLGeo = new THREE.BufferGeometry();
+  railLGeo.setAttribute('position', new THREE.Float32BufferAttribute(railLPos, 3));
+  railLGeo.setIndex(railIdx);
+  railLGeo.computeVertexNormals();
+  const railLMesh = new THREE.Mesh(railLGeo, railMat);
+  railLMesh.renderOrder = 13;
+  group.add(railLMesh);
+
+  const railRGeo = new THREE.BufferGeometry();
+  railRGeo.setAttribute('position', new THREE.Float32BufferAttribute(railRPos, 3));
+  railRGeo.setIndex(railIdx);
+  railRGeo.computeVertexNormals();
+  const railRMesh = new THREE.Mesh(railRGeo, railMat);
+  railRMesh.renderOrder = 13;
+  group.add(railRMesh);
+
+  return group;
+}
+
 export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
   title = '3B Arazi Modeli',
   mode,
@@ -242,6 +408,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
   waterBodies = [],
   rawStreamLinesWgs = [],
   showLongestPath = false,
+  damReservoir = null,
   onSelectWatershed,
   sections = [],
   selectedSectionIdx = 0,
@@ -271,6 +438,7 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
   const [showCenterline, setShowCenterline] = useState<boolean>(true);
   const [showWatershedBounds, setShowWatershedBounds] = useState<boolean>(true);
   const [showLongestPath3D, setShowLongestPath3D] = useState<boolean>(showLongestPath);
+  const [showReservoir3D, setShowReservoir3D] = useState<boolean>(true);
   const [showSections, setShowSections] = useState<boolean>(true);
   const [showStructures, setShowStructures] = useState<boolean>(true);
   const [showStudyArea, setShowStudyArea] = useState<boolean>(true);
@@ -1314,6 +1482,37 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
           vectorGroup.add(lpMesh);
         }
       }
+
+      if (showReservoir3D && damReservoir && damReservoir.polygonsWgs.length > 0) {
+        const resWater = buildReservoirWaterMesh(terrainGrid, damReservoir);
+        if (resWater.buffers) {
+          const wGeo = new THREE.BufferGeometry();
+          wGeo.setAttribute('position', new THREE.BufferAttribute(resWater.buffers.positions, 3));
+          wGeo.setAttribute('color', new THREE.BufferAttribute(resWater.buffers.colors, 3));
+          wGeo.setIndex(new THREE.BufferAttribute(resWater.buffers.indices, 1));
+          wGeo.computeVertexNormals();
+          const wMat = new THREE.MeshStandardMaterial({
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.84,
+            roughness: 0.16,
+            metalness: 0.18,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -1,
+          });
+          const wMesh = new THREE.Mesh(wGeo, wMat);
+          wMesh.renderOrder = 10;
+          vectorGroup.add(wMesh);
+        }
+
+        const damWall = createDamEmbankmentGroup(terrainGrid, damReservoir);
+        if (damWall) {
+          vectorGroup.add(damWall);
+        }
+      }
     }
 
     const areaRings =
@@ -1459,6 +1658,8 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     showCenterline,
     showWatershedBounds,
     showLongestPath3D,
+    showReservoir3D,
+    damReservoir,
     showSections,
     showStructures,
     showStudyArea,
@@ -1818,6 +2019,20 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
                         En Uzun Akış
                       </button>
                     )}
+
+                  {mode === 'watershed' && damReservoir && damReservoir.polygonsWgs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowReservoir3D((v) => !v)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                        showReservoir3D
+                          ? 'bg-amber-600 text-white border-amber-500'
+                          : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                      }`}
+                    >
+                      Baraj &amp; Göl ({damReservoir.damHeightM.toFixed(0)} m)
+                    </button>
+                  )}
 
                   {mode === 'dynamic1d' && sections.length > 0 && (
                     <button

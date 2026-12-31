@@ -46,6 +46,7 @@ import {
   formatDistanceMeters,
 } from '../utils/kmlDrawing';
 import {
+  DamReservoirResult,
   RATIONAL_C_PRESETS,
   SCS_CN_PRESETS,
   StreamSegmentInfo,
@@ -230,6 +231,11 @@ const WatershedAnalysis: React.FC = () => {
   const [scsCn, setScsCn] = useState<number>(75);
   const [scsRainfallMm, setScsRainfallMm] = useState<number>(80);
   const [scsDurationHours, setScsDurationHours] = useState<number>(2.0);
+
+  // 6. Dam & Reservoir Simulation Parameters
+  const [damHeightM, setDamHeightM] = useState<number>(20);
+  const [isSimulatingReservoir, setIsSimulatingReservoir] = useState<boolean>(false);
+  const [damReservoir, setDamReservoir] = useState<DamReservoirResult | null>(null);
 
   // Terminate worker on unmount
   useEffect(() => {
@@ -575,6 +581,7 @@ const WatershedAnalysis: React.FC = () => {
     setWaterBodies([]);
     setWatersheds([]);
     setActiveWatershedId(null);
+    setDamReservoir(null);
     setTotalOutletsFound(null);
     setWorkerError(null);
     setIsPickingOutletOnMap(false);
@@ -801,6 +808,7 @@ const WatershedAnalysis: React.FC = () => {
     setStreamSegments([]);
     setSelectedStreamIds([]);
     setActiveWatershedId(null);
+    setDamReservoir(null);
     setTotalOutletsFound(null);
 
     if (workerRef.current) {
@@ -901,6 +909,9 @@ const WatershedAnalysis: React.FC = () => {
           .map((b: any) => hydrateWorkerWatershed(b))
           .filter((b: WatershedStats | null): b is WatershedStats => Boolean(b));
         setWatersheds(hydratedList);
+        setDamReservoir((prev) =>
+          prev && hydratedList.some((w) => w.id === prev.watershedId) ? prev : null
+        );
         setActiveWatershedId((prev) =>
           prev && hydratedList.some((w) => w.id === prev) ? prev : hydratedList[0]?.id ?? null
         );
@@ -944,6 +955,7 @@ const WatershedAnalysis: React.FC = () => {
         const hydrated = hydrateWorkerWatershed(msg.watershed);
         if (hydrated) {
           setWatersheds([hydrated]);
+          setDamReservoir(null);
           setActiveWatershedId(hydrated.id);
         }
         setStreamTotalFound(msg.streamTotalFound ?? 0);
@@ -958,15 +970,65 @@ const WatershedAnalysis: React.FC = () => {
           .map((b: any) => hydrateWorkerWatershed(b))
           .filter((b: WatershedStats | null): b is WatershedStats => Boolean(b));
         setWatersheds(hydratedList);
+        setDamReservoir(null);
         setActiveWatershedId(hydratedList[0]?.id ?? null);
         setStreamTotalFound(msg.streamTotalFound ?? 0);
         setStreamTruncated(Boolean(msg.streamTruncated));
         return;
       }
 
+      if (msg.type === 'reservoir_simulated') {
+        setIsSimulatingReservoir(false);
+        const rawRes = msg.reservoir;
+        if (rawRes && dem) {
+          const targetWs = watersheds.find((w) => w.id === rawRes.watershedId);
+          const hydratedRes: DamReservoirResult = {
+            watershedId: rawRes.watershedId,
+            watershedLabel: targetWs?.label || 'Seçili Havza',
+            damHeightM: rawRes.damHeightM,
+            baseElevM: rawRes.baseElevM,
+            crestElevM: rawRes.crestElevM,
+            cellCount: rawRes.cellCount,
+            surfaceAreaM2: rawRes.surfaceAreaM2,
+            surfaceAreaHa: rawRes.surfaceAreaHa,
+            surfaceAreaKm2: rawRes.surfaceAreaKm2,
+            volumeM3: rawRes.volumeM3,
+            volumeMillionM3: rawRes.volumeMillionM3,
+            maxDepthM: rawRes.maxDepthM,
+            meanDepthM: rawRes.meanDepthM,
+            reservoirLengthM: rawRes.reservoirLengthM,
+            damLengthM: rawRes.damLengthM,
+            abutsClosed: Boolean(rawRes.abutsClosed),
+            hasRimSpillRisk: Boolean(rawRes.hasRimSpillRisk),
+            rimSpillElevM: rawRes.rimSpillElevM,
+            spillPointWgs: rawRes.spillGrid
+              ? gridCoordToWgs84(
+                  rawRes.spillGrid[0],
+                  rawRes.spillGrid[1],
+                  dem,
+                  selectedCRS.def,
+                  selectedCRS.code
+                )
+              : undefined,
+            damAxisWgs: (rawRes.damAxisGrid || []).map(([gx, gy]: [number, number]) =>
+              gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code)
+            ),
+            polygonsWgs: (rawRes.polygonsGrid || []).map((ring: [number, number][]) =>
+              ring.map(([gx, gy]) =>
+                gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code)
+              )
+            ),
+            storageCurve: rawRes.storageCurve || [],
+          };
+          setDamReservoir(hydratedRes);
+        }
+        return;
+      }
+
       if (msg.type === 'error') {
         setIsPreprocessing(false);
         setIsDelineating(false);
+        setIsSimulatingReservoir(false);
         setWorkerError(msg.error || 'Hesaplama sırasında hata oluştu.');
       }
     };
@@ -1114,6 +1176,33 @@ const WatershedAnalysis: React.FC = () => {
     }
   };
 
+  const activeDamReservoir = useMemo(
+    () =>
+      damReservoir && activeWatershed && damReservoir.watershedId === activeWatershed.id
+        ? damReservoir
+        : null,
+    [damReservoir, activeWatershed]
+  );
+
+  const handleSimulateReservoir = (overrideHeightM?: number) => {
+    if (!activeWatershed || !workerRef.current || !preprocessSummary) return;
+    const h = Math.max(0.5, Math.min(500, overrideHeightM ?? damHeightM));
+    if (overrideHeightM !== undefined) setDamHeightM(h);
+    setWorkerError(null);
+    setIsSimulatingReservoir(true);
+    workerRef.current.postMessage({
+      type: 'simulate_reservoir',
+      watershedId: activeWatershed.id,
+      damHeightM: h,
+    });
+  };
+
+  // Keep watershedLabel synced when activeWatershed changes
+  const activeReservoirForExport = useMemo(() => {
+    if (!activeDamReservoir || !activeWatershed) return null;
+    return { ...activeDamReservoir, watershedLabel: activeWatershed.label };
+  }, [activeDamReservoir, activeWatershed]);
+
   const handleExportKml = () => {
     if (watersheds.length === 0 && streamLinesWgs.length === 0 && waterBodies.length === 0) return;
     const exportWatersheds = watersheds;
@@ -1121,6 +1210,7 @@ const WatershedAnalysis: React.FC = () => {
       watersheds: exportWatersheds,
       streamLinesWgs,
       waterBodies,
+      reservoir: activeReservoirForExport,
       crsCode: selectedCRS.code,
       rationalResult,
       scsResult,
@@ -1207,6 +1297,52 @@ const WatershedAnalysis: React.FC = () => {
       peakY,
     };
   }, [scsResult]);
+
+  // SVG chart scaling for Reservoir Elevation–Area–Volume storage curve
+  const storageCurveChart = useMemo(() => {
+    if (!activeDamReservoir || activeDamReservoir.storageCurve.length < 2) return null;
+    const pts = activeDamReservoir.storageCurve;
+    const width = 760;
+    const height = 240;
+    const padL = 62;
+    const padR = 62;
+    const padT = 22;
+    const padB = 38;
+    const plotW = width - padL - padR;
+    const plotH = height - padT - padB;
+
+    const minH = 0;
+    const maxH = Math.max(1, pts[pts.length - 1].heightM);
+    const maxVol = Math.max(0.001, Math.max(...pts.map((p) => p.volumeMillionM3)) * 1.1);
+    const maxArea = Math.max(0.1, Math.max(...pts.map((p) => p.areaHa)) * 1.1);
+
+    const toY = (h: number) => padT + plotH - ((h - minH) / (maxH - minH)) * plotH;
+    const toVolX = (v: number) => padL + (v / maxVol) * plotW;
+    const toAreaX = (a: number) => padL + (a / maxArea) * plotW;
+
+    const volPath = pts
+      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toVolX(p.volumeMillionM3).toFixed(1)} ${toY(p.heightM).toFixed(1)}`)
+      .join(' ');
+    const areaPath = pts
+      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toAreaX(p.areaHa).toFixed(1)} ${toY(p.heightM).toFixed(1)}`)
+      .join(' ');
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+      const h = minH + f * (maxH - minH);
+      return {
+        h,
+        elev: activeDamReservoir.baseElevM + h,
+        y: toY(h),
+      };
+    });
+    const xTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => ({
+      x: padL + f * plotW,
+      vol: maxVol * f,
+      area: maxArea * f,
+    }));
+
+    return { width, height, padL, padR, padT, padB, plotW, plotH, volPath, areaPath, yTicks, xTicks };
+  }, [activeDamReservoir]);
 
   return (
     <div className="w-full h-full flex flex-col min-h-0 overflow-hidden space-y-2">
@@ -2266,6 +2402,208 @@ const WatershedAnalysis: React.FC = () => {
               </button>
             </section>
           )}
+
+          {/* 6. Baraj / Sed & Rezervuar Simülasyonu */}
+          {activeWatershed && (
+            <section className="bg-white rounded-2xl p-3 border border-slate-300 shadow-sm space-y-2.5 shrink-0">
+              <div className="pb-1.5 border-b border-slate-200 flex items-center justify-between gap-2">
+                <h2 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                  <Mountain size={14} className="text-amber-600 shrink-0" />
+                  <span>6. Baraj Sed &amp; Rezervuar</span>
+                </h2>
+                {activeDamReservoir && (
+                  <button
+                    type="button"
+                    onClick={() => setDamReservoir(null)}
+                    className="text-[10px] font-bold text-rose-700 hover:text-rose-900 cursor-pointer flex items-center gap-0.5"
+                    title="Rezervuar simülasyonunu temizle"
+                  >
+                    <Trash2 size={10} />
+                    <span>Temizle</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10px] font-bold text-slate-700">Sed Yüksekliği (H)</label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      step={1}
+                      value={damHeightM}
+                      onChange={(e) =>
+                        setDamHeightM(Math.max(1, Math.min(300, Number(e.target.value) || 20)))
+                      }
+                      className="w-16 bg-white border border-slate-300 rounded-lg px-1.5 py-0.5 text-xs font-mono tabular-nums font-bold text-right text-slate-900"
+                    />
+                    <span className="text-[10px] font-mono text-slate-600">m</span>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={Math.max(
+                    60,
+                    Math.min(200, Math.round(activeWatershed.maxElevM - activeWatershed.pourElevM))
+                  )}
+                  step={1}
+                  value={Math.min(
+                    damHeightM,
+                    Math.max(
+                      60,
+                      Math.min(200, Math.round(activeWatershed.maxElevM - activeWatershed.pourElevM))
+                    )
+                  )}
+                  onChange={(e) => setDamHeightM(Number(e.target.value))}
+                  className="w-full h-1.5 bg-slate-200 rounded-full appearance-none cursor-pointer accent-amber-600"
+                />
+                <div className="flex items-center justify-between gap-1">
+                  {[10, 20, 35, 50].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={isSimulatingReservoir}
+                      onClick={() => handleSimulateReservoir(preset)}
+                      className={`flex-1 py-1 rounded-lg text-[10px] font-mono tabular-nums font-bold border cursor-pointer transition-colors ${
+                        Math.round(damHeightM) === preset
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-amber-50'
+                      }`}
+                    >
+                      {preset} m
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isSimulatingReservoir || !preprocessSummary}
+                onClick={() => handleSimulateReservoir()}
+                className="w-full py-2 px-3 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                {isSimulatingReservoir ? (
+                  <>
+                    <RefreshCw size={13} className="animate-spin" />
+                    <span>Rezervuar Hesaplanıyor...</span>
+                  </>
+                ) : (
+                  <>
+                    <Waves size={13} />
+                    <span>
+                      {activeDamReservoir
+                        ? `Rezervuarı Güncelle (${damHeightM} m)`
+                        : `Sed İnşa Et & Hesapla (${damHeightM} m)`}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {activeDamReservoir && (
+                <div className="space-y-2 pt-0.5">
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px] bg-sky-50/70 border border-sky-200 rounded-xl p-2 font-mono tabular-nums">
+                    <div>
+                      <span className="font-sans text-slate-500 block">Depolama Hacmi</span>
+                      <strong className="text-sky-900 text-xs">
+                        {activeDamReservoir.volumeMillionM3.toFixed(3)} hm³
+                      </strong>
+                      <span className="block text-[9px] text-slate-500">
+                        {Math.round(activeDamReservoir.volumeM3).toLocaleString('tr-TR')} m³
+                      </span>
+                    </div>
+                    <div>
+                      <span className="font-sans text-slate-500 block">Göl Yüzey Alanı</span>
+                      <strong className="text-sky-900 text-xs">
+                        {activeDamReservoir.surfaceAreaHa.toFixed(2)} ha
+                      </strong>
+                      <span className="block text-[9px] text-slate-500">
+                        {activeDamReservoir.surfaceAreaKm2.toFixed(4)} km²
+                      </span>
+                    </div>
+                    <div>
+                      <span className="font-sans text-slate-500 block">Kret Kotu / Boyu</span>
+                      <strong className="text-slate-900">
+                        {activeDamReservoir.crestElevM.toFixed(1)} m
+                      </strong>
+                      <span className="block text-[9px] text-slate-500">
+                        L={Math.round(activeDamReservoir.damLengthM)} m
+                      </span>
+                    </div>
+                    <div>
+                      <span className="font-sans text-slate-500 block">Maks / Ort Der.</span>
+                      <strong className="text-slate-900">
+                        {activeDamReservoir.maxDepthM.toFixed(1)} / {activeDamReservoir.meanDepthM.toFixed(1)} m
+                      </strong>
+                      <span className="block text-[9px] text-slate-500">
+                        Göl: {Math.round(activeDamReservoir.reservoirLengthM)} m
+                      </span>
+                    </div>
+                  </div>
+
+                  {scsResult && scsResult.runoffVolumeM3 > 0 && activeDamReservoir.volumeM3 > 0 && (
+                    <div className="text-[10px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 leading-snug">
+                      SCS tasarım yağışı hacmine göre yaklaşık{' '}
+                      <strong className="font-mono tabular-nums text-slate-900">
+                        {(activeDamReservoir.volumeM3 / scsResult.runoffVolumeM3).toFixed(1)}
+                      </strong>{' '}
+                      taşkın olayında dolar.
+                    </div>
+                  )}
+
+                  {!activeDamReservoir.abutsClosed && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-2 text-[10px] text-amber-900 flex items-start gap-1.5 leading-snug">
+                      <AlertTriangle size={12} className="text-amber-700 shrink-0 mt-0.5" />
+                      <span>
+                        Sed ekseni uçlarından en az biri vadi yamacında kret kotuna ulaşamadı.
+                      </span>
+                    </div>
+                  )}
+
+                  {activeDamReservoir.hasRimSpillRisk &&
+                    activeDamReservoir.rimSpillElevM !== undefined && (
+                      <div className="bg-rose-50 border border-rose-200 rounded-lg p-2 text-[10px] text-rose-900 flex items-start gap-1.5 leading-snug">
+                        <AlertTriangle size={12} className="text-rose-700 shrink-0 mt-0.5" />
+                        <span>
+                          Havza kenarında{' '}
+                          <strong className="font-mono tabular-nums">
+                            {activeDamReservoir.rimSpillElevM.toFixed(1)} m
+                          </strong>{' '}
+                          kotunda yan gedik taşma riski tespit edildi.
+                        </span>
+                      </div>
+                    )}
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRightViewTab('3d');
+                        setMobileTab('map');
+                      }}
+                      className="py-1.5 px-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Box size={11} />
+                      <span>3B İncele</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRightViewTab('hydrograph');
+                        setMobileTab('map');
+                      }}
+                      className="py-1.5 px-2 bg-white hover:bg-slate-100 text-cyan-800 border border-cyan-300 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <BarChart3 size={11} />
+                      <span>Depolama Eğrisi</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
         </div>
 
         {/* RIGHT VIEWPORT: MAP & HYDROGRAPH */}
@@ -2745,6 +3083,78 @@ const WatershedAnalysis: React.FC = () => {
                   </Polyline>
                 )}
 
+                {/* Simulated Dam Reservoir Lake & Dam Axis Wall */}
+                {activeDamReservoir &&
+                  activeDamReservoir.polygonsWgs.map((ring, rIdx) => (
+                    <Polygon
+                      key={`dam-res-${rIdx}`}
+                      positions={ring}
+                      pathOptions={{
+                        color: '#0369a1',
+                        fillColor: '#0284c7',
+                        fillOpacity: 0.56,
+                        weight: 2,
+                      }}
+                    >
+                      <Tooltip sticky>
+                        <div className="text-xs font-sans">
+                          <div className="font-bold text-sky-900">
+                            Baraj Rezervuarı (H={activeDamReservoir.damHeightM.toFixed(1)} m)
+                          </div>
+                          <div className="font-mono tabular-nums text-slate-700">
+                            {activeDamReservoir.volumeMillionM3.toFixed(3)} hm³ ·{' '}
+                            {activeDamReservoir.surfaceAreaHa.toFixed(2)} ha · Kret:{' '}
+                            {activeDamReservoir.crestElevM.toFixed(1)} m
+                          </div>
+                        </div>
+                      </Tooltip>
+                    </Polygon>
+                  ))}
+
+                {activeDamReservoir && activeDamReservoir.damAxisWgs.length >= 2 && (
+                  <>
+                    <Polyline
+                      positions={activeDamReservoir.damAxisWgs}
+                      pathOptions={{ color: '#0f172a', weight: 10, opacity: 0.9, lineCap: 'butt' }}
+                      interactive={false}
+                    />
+                    <Polyline
+                      positions={activeDamReservoir.damAxisWgs}
+                      pathOptions={{ color: '#f59e0b', weight: 5, opacity: 1, lineCap: 'butt' }}
+                    >
+                      <Tooltip sticky>
+                        <div className="text-xs font-sans">
+                          <div className="font-bold text-amber-900">Baraj Sed Ekseni</div>
+                          <div className="font-mono tabular-nums text-slate-700">
+                            H={activeDamReservoir.damHeightM.toFixed(1)} m · Kret:{' '}
+                            {activeDamReservoir.crestElevM.toFixed(1)} m · Boy:{' '}
+                            {Math.round(activeDamReservoir.damLengthM)} m
+                          </div>
+                        </div>
+                      </Tooltip>
+                    </Polyline>
+                  </>
+                )}
+
+                {activeDamReservoir?.hasRimSpillRisk && activeDamReservoir.spillPointWgs && (
+                  <CircleMarker
+                    center={activeDamReservoir.spillPointWgs}
+                    radius={6}
+                    pathOptions={{
+                      color: '#ffffff',
+                      fillColor: '#e11d48',
+                      fillOpacity: 0.95,
+                      weight: 2,
+                    }}
+                  >
+                    <Tooltip direction="top">
+                      <span className="text-[11px] font-semibold text-rose-800">
+                        Gedik / Yan Taşma Noktası ({activeDamReservoir.rimSpillElevM?.toFixed(1)} m)
+                      </span>
+                    </Tooltip>
+                  </CircleMarker>
+                )}
+
                 {/* Selected raw location point */}
                 {sourceWgs && (
                   <CircleMarker
@@ -2851,6 +3261,22 @@ const WatershedAnalysis: React.FC = () => {
                       </span>
                     </div>
                   )}
+                  {activeDamReservoir && (
+                    <>
+                      <div className="flex items-center gap-2">
+                        <span className="w-4 h-2.5 rounded-xs border-2 border-sky-700 bg-sky-600/60 shrink-0" />
+                        <span className="text-slate-900 font-semibold">
+                          Rezervuar ({activeDamReservoir.volumeMillionM3.toFixed(2)} hm³)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="w-4 h-1.5 bg-amber-500 border-y border-slate-900 shrink-0" />
+                        <span className="text-slate-800 font-medium">
+                          Sed Ekseni ({activeDamReservoir.damHeightM.toFixed(0)} m)
+                        </span>
+                      </div>
+                    </>
+                  )}
                   {activeWatershed && (
                     <label className="flex items-center gap-1.5 pt-1 border-t border-slate-200 cursor-pointer text-[10px] text-slate-600">
                       <input
@@ -2883,6 +3309,7 @@ const WatershedAnalysis: React.FC = () => {
                 waterBodies={waterBodies}
                 rawStreamLinesWgs={streamLinesWgs}
                 showLongestPath={showLongestPath}
+                damReservoir={activeDamReservoir}
                 onSelectWatershed={(id) => setActiveWatershedId(id)}
               />
             </div>
@@ -3195,6 +3622,127 @@ const WatershedAnalysis: React.FC = () => {
                       </div>
                     </div>
                   </div>
+
+                  {/* Reservoir Elevation–Area–Volume Storage Curve */}
+                  {activeDamReservoir && storageCurveChart && (
+                    <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-1.5">
+                        <h3 className="text-xs font-bold text-slate-900">
+                          Baraj Depolama Eğrisi (Kot – Hacim – Alan) — H={activeDamReservoir.damHeightM.toFixed(1)} m
+                        </h3>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-600">
+                          V=<strong className="text-sky-800">{activeDamReservoir.volumeMillionM3.toFixed(3)} hm³</strong> · A=
+                          <strong className="text-amber-700">{activeDamReservoir.surfaceAreaHa.toFixed(2)} ha</strong> · Kret=
+                          <strong>{activeDamReservoir.crestElevM.toFixed(1)} m</strong>
+                        </span>
+                      </div>
+
+                      <svg
+                        viewBox={`0 0 ${storageCurveChart.width} ${storageCurveChart.height}`}
+                        className="w-full h-56 select-none"
+                        role="img"
+                        aria-label="Kot-Alan-Hacim Eğrisi"
+                      >
+                        {storageCurveChart.yTicks.map((t, idx) => (
+                          <g key={`ry-${idx}`}>
+                            <line
+                              x1={storageCurveChart.padL}
+                              y1={t.y}
+                              x2={storageCurveChart.width - storageCurveChart.padR}
+                              y2={t.y}
+                              stroke="#e2e8f0"
+                              strokeWidth="1"
+                            />
+                            <text
+                              x={storageCurveChart.padL - 8}
+                              y={t.y + 4}
+                              textAnchor="end"
+                              className="fill-slate-600 text-[10px] font-mono"
+                            >
+                              {t.elev.toFixed(0)} m
+                            </text>
+                            <text
+                              x={storageCurveChart.width - storageCurveChart.padR + 8}
+                              y={t.y + 4}
+                              textAnchor="start"
+                              className="fill-slate-500 text-[10px] font-mono"
+                            >
+                              +{t.h.toFixed(0)} m
+                            </text>
+                          </g>
+                        ))}
+                        {storageCurveChart.xTicks.map((t, idx) => (
+                          <g key={`rx-${idx}`}>
+                            <line
+                              x1={t.x}
+                              y1={storageCurveChart.padT}
+                              x2={t.x}
+                              y2={storageCurveChart.padT + storageCurveChart.plotH}
+                              stroke="#f1f5f9"
+                              strokeWidth="1"
+                            />
+                            <text
+                              x={t.x}
+                              y={storageCurveChart.padT + storageCurveChart.plotH + 16}
+                              textAnchor="middle"
+                              className="fill-sky-800 text-[9px] font-mono"
+                            >
+                              {t.vol.toFixed(2)} hm³
+                            </text>
+                            <text
+                              x={t.x}
+                              y={storageCurveChart.padT + storageCurveChart.plotH + 28}
+                              textAnchor="middle"
+                              className="fill-amber-700 text-[9px] font-mono"
+                            >
+                              {t.area.toFixed(1)} ha
+                            </text>
+                          </g>
+                        ))}
+                        <line
+                          x1={storageCurveChart.padL}
+                          y1={storageCurveChart.padT}
+                          x2={storageCurveChart.padL}
+                          y2={storageCurveChart.padT + storageCurveChart.plotH}
+                          stroke="#94a3b8"
+                          strokeWidth="1.2"
+                        />
+                        <line
+                          x1={storageCurveChart.padL}
+                          y1={storageCurveChart.padT + storageCurveChart.plotH}
+                          x2={storageCurveChart.width - storageCurveChart.padR}
+                          y2={storageCurveChart.padT + storageCurveChart.plotH}
+                          stroke="#94a3b8"
+                          strokeWidth="1.2"
+                        />
+                        <path
+                          d={storageCurveChart.volPath}
+                          fill="none"
+                          stroke="#0284c7"
+                          strokeWidth="2.5"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d={storageCurveChart.areaPath}
+                          fill="none"
+                          stroke="#d97706"
+                          strokeWidth="2.2"
+                          strokeDasharray="6,4"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <div className="flex items-center justify-center gap-5 text-[10px] text-slate-600">
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-4 h-0.5 bg-sky-600 inline-block" />
+                          <span>Depolama Hacmi (hm³)</span>
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-4 border-t-2 border-dashed border-amber-600 inline-block" />
+                          <span>Göl Yüzey Alanı (ha)</span>
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </div>

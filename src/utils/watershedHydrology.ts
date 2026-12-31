@@ -58,6 +58,38 @@ export interface WaterBodyStats {
   polygonsWgs: [number, number][][];
 }
 
+export interface ReservoirCurvePoint {
+  heightM: number;
+  elevM: number;
+  areaHa: number;
+  volumeMillionM3: number;
+}
+
+export interface DamReservoirResult {
+  watershedId: string;
+  watershedLabel: string;
+  damHeightM: number;
+  baseElevM: number;
+  crestElevM: number;
+  cellCount: number;
+  surfaceAreaM2: number;
+  surfaceAreaHa: number;
+  surfaceAreaKm2: number;
+  volumeM3: number;
+  volumeMillionM3: number;
+  maxDepthM: number;
+  meanDepthM: number;
+  reservoirLengthM: number;
+  damLengthM: number;
+  abutsClosed: boolean;
+  hasRimSpillRisk: boolean;
+  rimSpillElevM?: number;
+  spillPointWgs?: [number, number];
+  damAxisWgs: [number, number][];
+  polygonsWgs: [number, number][][];
+  storageCurve: ReservoirCurvePoint[];
+}
+
 export interface StreamCurvePoint {
   thresholdCells: number;
   branchCount: number;
@@ -470,6 +502,7 @@ export function buildWatershedKmlString(params: {
   watersheds: WatershedStats[];
   streamLinesWgs: [number, number][][];
   waterBodies?: WaterBodyStats[];
+  reservoir?: DamReservoirResult | null;
   crsCode: string;
   rationalResult?: RunoffRationalResult | null;
   scsResult?: RunoffScsResult | null;
@@ -479,6 +512,7 @@ export function buildWatershedKmlString(params: {
     watersheds,
     streamLinesWgs,
     waterBodies = [],
+    reservoir = null,
     crsCode,
     rationalResult,
     scsResult,
@@ -736,6 +770,13 @@ ${polyXml}
       <LineStyle><color>ffb29108</color><width>2</width></LineStyle>
       <PolyStyle><color>66d4b606</color></PolyStyle>
     </Style>
+    <Style id="reservoir_water_style">
+      <LineStyle><color>ffc78402</color><width>2.5</width></LineStyle>
+      <PolyStyle><color>aaeb6325</color></PolyStyle>
+    </Style>
+    <Style id="dam_axis_style">
+      <LineStyle><color>ff0b9ef5</color><width>5</width></LineStyle>
+    </Style>
 ${styles}
     <Folder>
       <name>1. Havza Sınırları</name>
@@ -769,6 +810,69 @@ ${pourPointPlacemarks}
     <Folder>
       <name>5. Tespit Edilen Su Kütleleri (Deniz / Göl)</name>
 ${waterBodyPlacemarks}
+    </Folder>`
+        : ''
+    }${
+      reservoir && reservoir.polygonsWgs.length > 0
+        ? `
+    <Folder>
+      <name>6. Baraj &amp; Rezervuar Simülasyonu (H=${reservoir.damHeightM.toFixed(1)} m)</name>
+      <Placemark>
+        <name>Baraj Gölü / Rezervuar (${reservoir.volumeMillionM3.toFixed(3)} hm³)</name>
+        <description>${escapeXml(
+          [
+            `Havza: ${reservoir.watershedLabel}`,
+            `Sed Yüksekliği (H): ${reservoir.damHeightM.toFixed(1)} m`,
+            `Taban Kotu: ${reservoir.baseElevM.toFixed(2)} m · Kret Kotu: ${reservoir.crestElevM.toFixed(2)} m`,
+            `Depolama Hacmi: ${reservoir.volumeMillionM3.toFixed(4)} hm³ (${Math.round(reservoir.volumeM3).toLocaleString('tr-TR')} m³)`,
+            `Göl Yüzey Alanı: ${reservoir.surfaceAreaHa.toFixed(2)} ha (${reservoir.surfaceAreaKm2.toFixed(4)} km²)`,
+            `Maks / Ort Derinlik: ${reservoir.maxDepthM.toFixed(2)} / ${reservoir.meanDepthM.toFixed(2)} m`,
+            `Göl Uzunluğu: ${Math.round(reservoir.reservoirLengthM)} m · Sed Kret Uzunluğu: ${Math.round(reservoir.damLengthM)} m`,
+            !reservoir.abutsClosed ? 'UYARI: Sed uçlarından en az biri kret kotuna ulaşamadı.' : '',
+            reservoir.hasRimSpillRisk && reservoir.rimSpillElevM !== undefined
+              ? `UYARI: Havza kenarında ${reservoir.rimSpillElevM.toFixed(1)} m kotunda yan taşma (gedik) riski var.`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n')
+        )}</description>
+        <styleUrl>#reservoir_water_style</styleUrl>
+        <MultiGeometry>
+${reservoir.polygonsWgs
+  .map((ring) => {
+    const closed = [...ring];
+    if (closed.length >= 3) {
+      const f = closed[0];
+      const l = closed[closed.length - 1];
+      if (f[0] !== l[0] || f[1] !== l[1]) closed.push(f);
+    }
+    const coordsStr = closed.map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`).join(' ');
+    return `          <Polygon>
+            <tessellate>1</tessellate>
+            <outerBoundaryIs>
+              <LinearRing>
+                <coordinates>${coordsStr}</coordinates>
+              </LinearRing>
+            </outerBoundaryIs>
+          </Polygon>`;
+  })
+  .join('\n')}
+        </MultiGeometry>
+      </Placemark>${
+        reservoir.damAxisWgs.length >= 2
+          ? `
+      <Placemark>
+        <name>Baraj Sed Ekseni (H=${reservoir.damHeightM.toFixed(1)} m, L=${Math.round(reservoir.damLengthM)} m)</name>
+        <styleUrl>#dam_axis_style</styleUrl>
+        <LineString>
+          <tessellate>1</tessellate>
+          <coordinates>${reservoir.damAxisWgs
+            .map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},${reservoir.crestElevM.toFixed(2)}`)
+            .join(' ')}</coordinates>
+        </LineString>
+      </Placemark>`
+          : ''
+      }
     </Folder>`
         : ''
     }
