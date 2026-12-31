@@ -1031,90 +1031,30 @@ function extractStreamPolylines(
   const total = width * height;
   const cellAreaKm2 = (effectiveCellSizeM * effectiveCellSizeM) / 1e6;
 
+  // Find stream head cells: land stream cells that have NO upstream stream neighbor
   const isStream = new Uint8Array(total);
+  const hasUpstreamStream = new Uint8Array(total);
+
   for (let i = 0; i < total; i++) {
     if (waterMask[i] !== 1 && flowAcc[i] >= thresholdCells) {
       isStream[i] = 1;
     }
   }
 
-  const { childMask } = buildReverseAdjacency(flowDir, width, height);
-
-  // Max-heap ordered by priority (flowAcc) descending so main stems ALWAYS own confluences
-  interface StemTask {
-    startIdx: number;
-    joinIdx: number;
-    priority: number;
-  }
-  const heap: StemTask[] = [];
-  const pushHeap = (task: StemTask) => {
-    heap.push(task);
-    let idx = heap.length - 1;
-    while (idx > 0) {
-      const parent = (idx - 1) >> 1;
-      if (heap[parent].priority >= heap[idx].priority) break;
-      const tmp = heap[parent];
-      heap[parent] = heap[idx];
-      heap[idx] = tmp;
-      idx = parent;
-    }
-  };
-  const popHeap = (): StemTask | undefined => {
-    if (heap.length === 0) return undefined;
-    const top = heap[0];
-    const last = heap.pop()!;
-    if (heap.length > 0) {
-      heap[0] = last;
-      let idx = 0;
-      const len = heap.length;
-      while (true) {
-        const left = idx * 2 + 1;
-        const right = left + 1;
-        let largest = idx;
-        if (left < len && heap[left].priority > heap[largest].priority) largest = left;
-        if (right < len && heap[right].priority > heap[largest].priority) largest = right;
-        if (largest === idx) break;
-        const tmp = heap[idx];
-        heap[idx] = heap[largest];
-        heap[largest] = tmp;
-        idx = largest;
-      }
-    }
-    return top;
-  };
-
-  // 1. Seed priority queue with all land stream outlets (downstream cell is NOT a land stream)
-  const waterTargetByOutlet = new Map<number, number>();
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = y * width + x;
       if (!isStream[i]) continue;
       const k = d8DirToNeighborOffset(flowDir[i]);
-      let isOutlet = false;
-      if (k < 0) {
-        isOutlet = true;
-      } else {
-        const nx = x + DX[k];
-        const ny = y + DY[k];
-        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
-          isOutlet = true;
-        } else {
-          const ni = ny * width + nx;
-          if (waterMask[ni] === 1) {
-            isOutlet = true;
-            waterTargetByOutlet.set(i, ni);
-          } else if (!isStream[ni]) {
-            isOutlet = true;
-          }
+      if (k >= 0) {
+        const ni = (y + DY[k]) * width + (x + DX[k]);
+        if (ni >= 0 && ni < total && isStream[ni]) {
+          hasUpstreamStream[ni] = 1;
         }
-      }
-      if (isOutlet) {
-        pushHeap({ startIdx: i, joinIdx: -1, priority: flowAcc[i] || 0 });
       }
     }
   }
 
-  // 2. Trace upstream from each outlet/junction; highest flowAcc child continues the stem
   const traced = new Uint8Array(total);
   const candidates: Array<{
     line: Array<[number, number]>;
@@ -1125,95 +1065,53 @@ function extractStreamPolylines(
     outletAcc: number;
   }> = [];
 
-  let task: StemTask | undefined;
-  while ((task = popHeap()) !== undefined) {
-    const startIdx = task.startIdx;
-    if (traced[startIdx] || !isStream[startIdx]) continue;
+  for (let i = 0; i < total; i++) {
+    if (!isStream[i] || hasUpstreamStream[i] || traced[i]) continue;
 
-    const lineRev: Array<[number, number]> = [];
-    let lengthM = 0;
-    let peakAcc = flowAcc[startIdx] || 0;
-
-    // Connect cleanly to shoreline pixel or parent confluence cell first
-    if (task.joinIdx >= 0) {
-      const jx = task.joinIdx % width;
-      const jy = (task.joinIdx / width) | 0;
-      const sx = startIdx % width;
-      const sy = (startIdx / width) | 0;
-      lineRev.push([jx + 0.5, jy + 0.5]);
-      lengthM += Math.hypot(jx - sx, jy - sy) * effectiveCellSizeM;
-    } else {
-      const waterNi = waterTargetByOutlet.get(startIdx);
-      if (waterNi !== undefined) {
-        const wx = waterNi % width;
-        const wy = (waterNi / width) | 0;
-        const sx = startIdx % width;
-        const sy = (startIdx / width) | 0;
-        lineRev.push([wx + 0.5, wy + 0.5]);
-        lengthM += Math.hypot(wx - sx, wy - sy) * effectiveCellSizeM;
-      }
-    }
-
-    let cur = startIdx;
-    let headIdx = startIdx;
+    const line: Array<[number, number]> = [];
+    let cur = i;
+    let prevLandIdx = i;
     let guard = 0;
-
-    while (cur >= 0 && guard++ < total) {
+    let lengthM = 0;
+    let peakAcc = flowAcc[i] || 0;
+    while (cur >= 0 && guard++ < width * height) {
       const cx = cur % width;
       const cy = (cur / width) | 0;
-      lineRev.push([cx + 0.5, cy + 0.5]);
+      line.push([cx + 0.5, cy + 0.5]);
+      if (flowAcc[cur] > peakAcc) peakAcc = flowAcc[cur];
+
+      if (traced[cur]) {
+        // Reached a confluence with an already-traced stem; keep prevLandIdx so this
+        // tributary's outlet delineates strictly its own sub-watershed.
+        break;
+      }
       traced[cur] = 1;
-      headIdx = cur;
-      if ((flowAcc[cur] || 0) > peakAcc) peakAcc = flowAcc[cur] || 0;
+      prevLandIdx = cur;
 
-      const cm = childMask[cur];
-      let bestChild = -1;
-      let bestAcc = -1;
-      let bestStepM = 0;
-      const sideChildren: Array<{ ni: number; acc: number }> = [];
-
-      for (let revK = 0; revK < 8; revK++) {
-        if ((cm & (1 << revK)) === 0) continue;
-        const nx = cx + DX[revK];
-        const ny = cy + DY[revK];
-        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-        const ni = ny * width + nx;
-        if (!isStream[ni] || traced[ni]) continue;
-        const acc = flowAcc[ni] || 0;
-        if (acc > bestAcc) {
-          if (bestChild >= 0) {
-            sideChildren.push({ ni: bestChild, acc: bestAcc });
-          }
-          bestAcc = acc;
-          bestChild = ni;
-          bestStepM = STEP_DIST[revK] * effectiveCellSizeM;
-        } else {
-          sideChildren.push({ ni, acc });
-        }
+      const k = d8DirToNeighborOffset(flowDir[cur]);
+      if (k < 0) break;
+      const nx = cx + DX[k];
+      const ny = cy + DY[k];
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) break;
+      const ni = ny * width + nx;
+      lengthM += STEP_DIST[k] * effectiveCellSizeM;
+      if (waterMask[ni] === 1) {
+        // Connect cleanly to the sea shoreline pixel and terminate
+        line.push([nx + 0.5, ny + 0.5]);
+        break;
       }
-
-      for (let s = 0; s < sideChildren.length; s++) {
-        pushHeap({
-          startIdx: sideChildren[s].ni,
-          joinIdx: cur,
-          priority: sideChildren[s].acc,
-        });
-      }
-
-      if (bestChild < 0) break;
-      lengthM += bestStepM;
-      cur = bestChild;
+      if (!isStream[ni]) break;
+      cur = ni;
     }
 
-    if (lineRev.length >= 2) {
-      lineRev.reverse(); // headwater -> outlet
+    if (line.length >= 2) {
       candidates.push({
-        line: lineRev,
-        outletIdx: startIdx,
-        headIdx,
+        line,
+        outletIdx: prevLandIdx,
+        headIdx: i,
         lengthM,
         peakAcc,
-        outletAcc: flowAcc[startIdx] || peakAcc,
+        outletAcc: flowAcc[prevLandIdx] || peakAcc,
       });
     }
   }
@@ -1459,25 +1357,14 @@ function classifyWatershedStreams(
   maxTributaries = MAX_STREAM_POLYLINES
 ): {
   mainStreamsGrid: Array<[number, number][]>;
-  mainStemExtensionGrid: Array<[number, number]>;
   tributaryStreamsGrid: Array<[number, number][]>;
-  effectiveThresholdCells: number;
-  autoThresholdAdjusted: boolean;
   totalTributaries: number;
   truncated: boolean;
 } {
   if (!cachedState) {
-    return {
-      mainStreamsGrid: [],
-      mainStemExtensionGrid: [],
-      tributaryStreamsGrid: [],
-      effectiveThresholdCells: thresholdCells,
-      autoThresholdAdjusted: false,
-      totalTributaries: 0,
-      truncated: false,
-    };
+    return { mainStreamsGrid: [], tributaryStreamsGrid: [], totalTributaries: 0, truncated: false };
   }
-  const { rawDem, flowDir, flowAcc, waterMask, width, height } = cachedState;
+  const { flowDir, flowAcc, waterMask, width, height } = cachedState;
   const maxX = maxXArg !== undefined ? maxXArg : width - 1;
   const maxY = maxYArg !== undefined ? maxYArg : height - 1;
   const boxW = Math.max(1, maxX - minX + 1);
@@ -1485,10 +1372,10 @@ function classifyWatershedStreams(
   const boxTotal = boxW * boxH;
 
   const outletAcc = flowAcc[outletIdx] || 1;
-  const autoThresholdAdjusted = thresholdCells > outletAcc * 0.45;
-  const effThresh = autoThresholdAdjusted
-    ? Math.max(3, Math.floor(outletAcc * 0.12))
-    : Math.max(2, thresholdCells);
+  const effThresh =
+    thresholdCells > outletAcc * 0.45
+      ? Math.max(3, Math.floor(outletAcc * 0.12))
+      : Math.max(2, thresholdCells);
 
   const isWsStream = new Uint8Array(boxTotal);
   for (let y = minY; y <= maxY; y++) {
@@ -1545,50 +1432,6 @@ function classifyWatershedStreams(
   const mainPts = mainPtsReversed.reverse();
   const mainStreamsGrid: Array<[number, number][]> =
     mainPts.length >= 2 ? [simplifyGridPolyline(mainPts, 0.35)] : [];
-
-  // 1B. Continue upstream from Ana Dere head cell (cur) to the watershed ridge (Menba Uzantısı)
-  const extPtsRev: Array<[number, number]> = [];
-  if (cur >= 0) {
-    const visitedExt = new Uint8Array(boxTotal);
-    let eCur = cur;
-    let eGuard = 0;
-    while (eCur >= 0 && eGuard++ < boxTotal) {
-      const ex = eCur % width;
-      const ey = (eCur / width) | 0;
-      if (ex < minX || ex > maxX || ey < minY || ey > maxY) break;
-      const eLocal = (ey - minY) * boxW + (ex - minX);
-      visitedExt[eLocal] = 1;
-      extPtsRev.push([ex + 0.5, ey + 0.5]);
-
-      const cm = childMask[eCur];
-      let bestChild = -1;
-      let bestAcc = -1;
-      let bestElev = -Infinity;
-
-      for (let revK = 0; revK < 8; revK++) {
-        if ((cm & (1 << revK)) === 0) continue;
-        const nx = ex + DX[revK];
-        const ny = ey + DY[revK];
-        if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
-        const ni = ny * width + nx;
-        if (ownerGrid[ni] !== ownerVal || waterMask[ni] === 1) continue;
-        const nLocal = (ny - minY) * boxW + (nx - minX);
-        if (visitedExt[nLocal] || isMainStem[nLocal]) continue;
-        const acc = flowAcc[ni] || 0;
-        const elev = isValidElev(rawDem[ni]) ? rawDem[ni] : -Infinity;
-        if (acc > bestAcc || (acc === bestAcc && elev > bestElev)) {
-          bestAcc = acc;
-          bestElev = elev;
-          bestChild = ni;
-        }
-      }
-
-      if (bestChild < 0) break;
-      eCur = bestChild;
-    }
-  }
-  const mainStemExtensionGrid: Array<[number, number]> =
-    extPtsRev.length >= 2 ? simplifyGridPolyline(extPtsRev.reverse(), 0.35) : [];
 
   // 2. Trace Tributaries (Yan Dereler) strictly inside watershed and connecting to Ana Dere
   const isTrib = new Uint8Array(boxTotal);
@@ -1667,15 +1510,7 @@ function classifyWatershedStreams(
     : candidates;
   const tributaryStreamsGrid = selected.map((c) => simplifyGridPolyline(c.line, 0.35));
 
-  return {
-    mainStreamsGrid,
-    mainStemExtensionGrid,
-    tributaryStreamsGrid,
-    effectiveThresholdCells: effThresh,
-    autoThresholdAdjusted,
-    totalTributaries,
-    truncated,
-  };
+  return { mainStreamsGrid, tributaryStreamsGrid, totalTributaries, truncated };
 }
 
 function rasterizePolygonGrid(width: number, height: number, polygon: Array<[number, number]>): Uint8Array {
@@ -1870,26 +1705,19 @@ function analyzeSingleWatershedFromOutlet(
       ? Math.hypot(snapX - clickedX, snapY - clickedY) * effectiveCellSizeM
       : undefined;
 
-  const {
-    mainStreamsGrid,
-    mainStemExtensionGrid,
-    tributaryStreamsGrid,
-    effectiveThresholdCells,
-    autoThresholdAdjusted,
-    totalTributaries,
-    truncated,
-  } = classifyWatershedStreams(
-    mask,
-    1,
-    outletIdx,
-    childMask,
-    thresholdCells,
-    minX,
-    minY,
-    maxX,
-    maxY,
-    maxTributaries
-  );
+  const { mainStreamsGrid, tributaryStreamsGrid, totalTributaries, truncated } =
+    classifyWatershedStreams(
+      mask,
+      1,
+      outletIdx,
+      childMask,
+      thresholdCells,
+      minX,
+      minY,
+      maxX,
+      maxY,
+      maxTributaries
+    );
 
   return {
     mask,
@@ -1918,10 +1746,7 @@ function analyzeSingleWatershedFromOutlet(
       polygonsGrid,
       longestPathGrid: simplifyGridPolyline(longestPathGrid, 0.4),
       mainStreamsGrid,
-      mainStemExtensionGrid,
       tributaryStreamsGrid,
-      effectiveThresholdCells,
-      autoThresholdAdjusted,
       pourGrid: [snapX + 0.5, snapY + 0.5] as [number, number],
       clickedGrid:
         clickedX !== undefined && clickedY !== undefined
@@ -1964,10 +1789,7 @@ self.onmessage = function (e: MessageEvent) {
           string,
           {
             mainStreamsGrid: Array<[number, number][]>;
-            mainStemExtensionGrid: Array<[number, number]>;
             tributaryStreamsGrid: Array<[number, number][]>;
-            effectiveThresholdCells: number;
-            autoThresholdAdjusted: boolean;
           }
         > = {};
         let totalFound = 0;
@@ -1990,10 +1812,7 @@ self.onmessage = function (e: MessageEvent) {
           if (res.truncated) truncated = true;
           streamsById[tb.id] = {
             mainStreamsGrid: res.mainStreamsGrid,
-            mainStemExtensionGrid: res.mainStemExtensionGrid,
             tributaryStreamsGrid: res.tributaryStreamsGrid,
-            effectiveThresholdCells: res.effectiveThresholdCells,
-            autoThresholdAdjusted: res.autoThresholdAdjusted,
           };
         }
         self.postMessage({
@@ -2147,88 +1966,41 @@ self.onmessage = function (e: MessageEvent) {
       }
 
       const { childMask } = buildReverseAdjacency(flowDir, width, height);
-      const appendMode = Boolean(msg.appendMode);
-      const wsId = typeof msg.customId === 'string' && msg.customId.trim() ? msg.customId.trim() : `ws_${Date.now()}`;
-      const wsLabel =
-        typeof msg.customLabel === 'string' && msg.customLabel.trim() ? msg.customLabel.trim() : 'Seçili Havza';
-      const existingCount = cachedState.tracedBasins?.length ?? 0;
-      const wsColor =
-        typeof msg.customColor === 'string' && msg.customColor.trim()
-          ? msg.customColor.trim()
-          : appendMode
-            ? BASIN_PALETTE[existingCount % BASIN_PALETTE.length]
-            : '#059669';
-
+      const wsId = `ws_${Date.now()}`;
       const result = analyzeSingleWatershedFromOutlet(
         bestIdx,
         childMask,
         wsId,
-        wsLabel,
-        wsColor,
+        'Seçili Havza',
+        '#059669',
         Number(msg.thresholdCells) || 100,
         cx,
         cy
       );
 
       if (result) {
-        if (appendMode && cachedState.basinOwner && cachedState.tracedBasins) {
-          const existingIdx = cachedState.tracedBasins.findIndex((tb) => tb.id === wsId);
-          const ownerIdx = existingIdx >= 0 ? existingIdx : cachedState.tracedBasins.length;
-          if (existingIdx >= 0) {
-            const old = cachedState.tracedBasins[existingIdx];
-            for (let y = old.minY; y <= old.maxY; y++) {
-              const row = y * width;
-              for (let x = old.minX; x <= old.maxX; x++) {
-                if (cachedState.basinOwner[row + x] === existingIdx) {
-                  cachedState.basinOwner[row + x] = -1;
-                }
-              }
-            }
-            cachedState.tracedBasins[existingIdx] = {
-              id: wsId,
-              outletIdx: result.outletIdx,
-              ...result.bounds,
-            };
-          } else {
-            cachedState.tracedBasins.push({
-              id: wsId,
-              outletIdx: result.outletIdx,
-              ...result.bounds,
-            });
+        const owner = new Int32Array(width * height);
+        owner.fill(-1);
+        for (let y = result.bounds.minY; y <= result.bounds.maxY; y++) {
+          const row = y * width;
+          for (let x = result.bounds.minX; x <= result.bounds.maxX; x++) {
+            const gi = row + x;
+            if (result.mask[gi] === 1) owner[gi] = 0;
           }
-          for (let y = result.bounds.minY; y <= result.bounds.maxY; y++) {
-            const row = y * width;
-            for (let x = result.bounds.minX; x <= result.bounds.maxX; x++) {
-              const gi = row + x;
-              if (result.mask[gi] === 1) cachedState.basinOwner[gi] = ownerIdx;
-            }
-          }
-          cachedState.activeChildMask = childMask;
-        } else {
-          const owner = new Int32Array(width * height);
-          owner.fill(-1);
-          for (let y = result.bounds.minY; y <= result.bounds.maxY; y++) {
-            const row = y * width;
-            for (let x = result.bounds.minX; x <= result.bounds.maxX; x++) {
-              const gi = row + x;
-              if (result.mask[gi] === 1) owner[gi] = 0;
-            }
-          }
-          cachedState.basinOwner = owner;
-          cachedState.tracedBasins = [
-            {
-              id: wsId,
-              outletIdx: result.outletIdx,
-              ...result.bounds,
-            },
-          ];
-          cachedState.activeChildMask = childMask;
         }
+        cachedState.basinOwner = owner;
+        cachedState.tracedBasins = [
+          {
+            id: wsId,
+            outletIdx: result.outletIdx,
+            ...result.bounds,
+          },
+        ];
+        cachedState.activeChildMask = childMask;
       }
 
       self.postMessage({
         type: 'watershed_traced',
-        appendMode,
         watershed: result?.watershed ?? null,
         streamTotalFound: result?.streamTotalFound ?? 0,
         streamTruncated: result?.streamTruncated ?? false,

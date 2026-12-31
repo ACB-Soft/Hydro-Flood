@@ -66,7 +66,6 @@ export interface Terrain3DViewProps {
   activeWatershedId?: string | null;
   waterBodies?: WaterBodyStats[];
   rawStreamLinesWgs?: [number, number][][];
-  showMainExtension?: boolean;
   showLongestPath?: boolean;
   onSelectWatershed?: (id: string) => void;
 
@@ -242,7 +241,6 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
   activeWatershedId = null,
   waterBodies = [],
   rawStreamLinesWgs = [],
-  showMainExtension = true,
   showLongestPath = false,
   onSelectWatershed,
   sections = [],
@@ -1274,34 +1272,6 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
               mMesh.renderOrder = 9;
               vectorGroup.add(mMesh);
             }
-
-            if (
-              showMainExtension &&
-              ws.mainStemExtensionWgs &&
-              ws.mainStemExtensionWgs.length >= 2
-            ) {
-              const extStrip = drapeRibbonStripOverTerrain(
-                terrainGrid,
-                ws.mainStemExtensionWgs,
-                isSelected ? 0.19 : 0.14,
-                0.068,
-                5
-              );
-              if (extStrip) {
-                const eGeo = new THREE.BufferGeometry();
-                eGeo.setAttribute('position', new THREE.BufferAttribute(extStrip.positions, 3));
-                eGeo.setIndex(new THREE.BufferAttribute(extStrip.indices, 1));
-                const eMat = new THREE.MeshBasicMaterial({
-                  color: 0x6366f1,
-                  transparent: true,
-                  opacity: isSelected ? 0.9 : 0.68,
-                  side: THREE.DoubleSide,
-                });
-                const eMesh = new THREE.Mesh(eGeo, eMat);
-                eMesh.renderOrder = 8.5;
-                vectorGroup.add(eMesh);
-              }
-            }
           }
         } else if (rawStreamLinesWgs.length > 0) {
           for (const rawLine of rawStreamLinesWgs) {
@@ -1488,7 +1458,6 @@ export const Terrain3DView: React.FC<Terrain3DViewProps> = ({
     mode,
     showCenterline,
     showWatershedBounds,
-    showMainExtension,
     showLongestPath3D,
     showSections,
     showStructures,
