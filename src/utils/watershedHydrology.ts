@@ -43,7 +43,10 @@ export interface WatershedStats {
   polygonsWgs: [number, number][][];
   longestPathWgs: [number, number][];
   mainStreamsWgs?: [number, number][][];
+  mainStemExtensionWgs?: [number, number][];
   tributaryStreamsWgs?: [number, number][][];
+  effectiveThresholdCells?: number;
+  autoThresholdAdjusted?: boolean;
   pourPointWgs: [number, number];
   clickedPointWgs?: [number, number];
   snapDistanceM?: number;
@@ -474,6 +477,8 @@ export function buildWatershedKmlString(params: {
   rationalResult?: RunoffRationalResult | null;
   scsResult?: RunoffScsResult | null;
   activeWatershedId?: string | null;
+  showMainExtension?: boolean;
+  showLongestPath?: boolean;
 }): string {
   const {
     watersheds,
@@ -483,6 +488,8 @@ export function buildWatershedKmlString(params: {
     rationalResult,
     scsResult,
     activeWatershedId,
+    showMainExtension = true,
+    showLongestPath = true,
   } = params;
 
   const styles = watersheds
@@ -522,6 +529,9 @@ export function buildWatershedKmlString(params: {
         `Ortalama Havza Eğimi: %${ws.meanSlopePct.toFixed(2)}`,
         `En Uzun Akış Yolu (L): ${ws.longestPathM.toFixed(1)} m (ΔH=${ws.elevationDropM.toFixed(2)} m, Talveg Eğimi=%${ws.thalwegSlopePct.toFixed(2)})`,
         `Toplanma Süresi (Tc): Kirpich ${(ws.tc.kirpichHours * 60).toFixed(1)} dk · Giandotti ${(ws.tc.giandottiHours * 60).toFixed(1)} dk · SCS ${(ws.tc.scsTcHours * 60).toFixed(1)} dk`,
+        ws.autoThresholdAdjusted && ws.effectiveThresholdCells
+          ? `NOT: Küçük havza için dere eşiği otomatik olarak ${ws.effectiveThresholdCells} hücreye düşürüldü.`
+          : '',
         ws.touchesBoundary ? 'UYARI: Havza sınırı DEM veri kenarına temas ediyor (kısmi kapsam olabilir).' : '',
         runoffBlock,
       ]
@@ -614,6 +624,27 @@ ${polyXml}
     })
     .join('\n');
 
+  const mainExtPlacemarks = watersheds
+    .filter((ws) => ws.mainStemExtensionWgs && ws.mainStemExtensionWgs.length >= 2)
+    .map((ws) => {
+      const coordsStr = ws.mainStemExtensionWgs!
+        .map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`)
+        .join(' ');
+      const name = multiWs
+        ? `Menba Uzantısı (Yamaç Akışı) - ${ws.label}`
+        : 'Menba Uzantısı (Yamaç Akışı)';
+      return `      <Placemark>
+        <name>${escapeXml(name)}</name>
+        <visibility>${showMainExtension ? 1 : 0}</visibility>
+        <styleUrl>#main_ext_style</styleUrl>
+        <LineString>
+          <tessellate>1</tessellate>
+          <coordinates>${coordsStr}</coordinates>
+        </LineString>
+      </Placemark>`;
+    })
+    .join('\n');
+
   const streamPlacemarks = (!hasClassifiedStreams ? streamLinesWgs : [])
     .filter((line) => line.length >= 2)
     .map((line, idx) => {
@@ -636,7 +667,8 @@ ${polyXml}
         .map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)},0`)
         .join(' ');
       return `      <Placemark>
-        <name>En Uzun Akış Yolu - ${escapeXml(ws.label)} (${ws.longestPathM.toFixed(0)} m)</name>
+        <name>En Uzun Akış Yolu (Talveg · Tc Hesabı) - ${escapeXml(ws.label)} (${ws.longestPathM.toFixed(0)} m)</name>
+        <visibility>${showLongestPath ? 1 : 0}</visibility>
         <styleUrl>#lfp_style</styleUrl>
         <LineString>
           <tessellate>1</tessellate>
@@ -716,11 +748,14 @@ ${polyXml}
     <Style id="main_stream_style">
       <LineStyle><color>ffeb6325</color><width>4</width></LineStyle>
     </Style>
+    <Style id="main_ext_style">
+      <LineStyle><color>fff16663</color><width>2.5</width></LineStyle>
+    </Style>
     <Style id="trib_stream_style">
       <LineStyle><color>ff0b9ef5</color><width>2.5</width></LineStyle>
     </Style>
     <Style id="lfp_style">
-      <LineStyle><color>ff0066ff</color><width>3.5</width></LineStyle>
+      <LineStyle><color>ff7727db</color><width>3.5</width></LineStyle>
     </Style>
     <Style id="pour_snapped_style">
       <IconStyle><color>ff0000ff</color><scale>1.1</scale></IconStyle>
@@ -744,20 +779,30 @@ ${basinPlacemarks}
 ${
   hasClassifiedStreams
     ? `    <Folder>
-      <name>2A. Ana Dere</name>
+      <name>2A. Ana Kanal (Eşik Üstü)</name>
 ${mainStreamPlacemarks}
     </Folder>
     <Folder>
       <name>2B. Yan Dereler</name>
 ${tribStreamPlacemarks}
+    </Folder>${
+      mainExtPlacemarks
+        ? `
+    <Folder>
+      <name>2C. Ana Dere Menba Uzantısı (Yamaç Akışı)</name>
+      <visibility>${showMainExtension ? 1 : 0}</visibility>
+${mainExtPlacemarks}
     </Folder>`
+        : ''
+    }`
     : `    <Folder>
       <name>2. Otomatik Dere Ağı</name>
 ${streamPlacemarks}
     </Folder>`
 }
     <Folder>
-      <name>3. En Uzun Akış Yolları</name>
+      <name>3. En Uzun Akış Yolları (Talveg · Tc Hesabı)</name>
+      <visibility>${showLongestPath ? 1 : 0}</visibility>
 ${longestPathPlacemarks}
     </Folder>
     <Folder>

@@ -189,6 +189,7 @@ const WatershedAnalysis: React.FC = () => {
   const [hillshadeImage, setHillshadeImage] = useState<string | null>(null);
   const [flowAccImage, setFlowAccImage] = useState<string | null>(null);
   const [rasterOverlayMode, setRasterOverlayMode] = useState<RasterOverlayMode>('off');
+  const [showMainExtension, setShowMainExtension] = useState<boolean>(true);
   const [showLongestPath, setShowLongestPath] = useState<boolean>(false);
 
   // 3. Hydrological Preprocessing & Stream Network
@@ -463,6 +464,11 @@ const WatershedAnalysis: React.FC = () => {
       poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
     );
 
+    const mainStemExtensionWgs: [number, number][] = (raw.mainStemExtensionGrid || []).map(
+      ([gx, gy]: [number, number]) =>
+        gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code)
+    );
+
     const tributaryStreamsWgs: [number, number][][] = (raw.tributaryStreamsGrid || []).map(
       (poly: [number, number][]) =>
         poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
@@ -513,7 +519,10 @@ const WatershedAnalysis: React.FC = () => {
       polygonsWgs,
       longestPathWgs,
       mainStreamsWgs,
+      mainStemExtensionWgs,
       tributaryStreamsWgs,
+      effectiveThresholdCells: raw.effectiveThresholdCells,
+      autoThresholdAdjusted: Boolean(raw.autoThresholdAdjusted),
       pourPointWgs,
       clickedPointWgs,
       snapDistanceM: raw.snapDistanceM,
@@ -914,7 +923,10 @@ const WatershedAnalysis: React.FC = () => {
           string,
           {
             mainStreamsGrid: [number, number][][];
+            mainStemExtensionGrid: [number, number][];
             tributaryStreamsGrid: [number, number][][];
+            effectiveThresholdCells?: number;
+            autoThresholdAdjusted?: boolean;
           }
         > = msg.streamsById || {};
 
@@ -927,9 +939,14 @@ const WatershedAnalysis: React.FC = () => {
               mainStreamsWgs: (entry.mainStreamsGrid || []).map((poly) =>
                 poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
               ),
+              mainStemExtensionWgs: (entry.mainStemExtensionGrid || []).map(([gx, gy]) =>
+                gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code)
+              ),
               tributaryStreamsWgs: (entry.tributaryStreamsGrid || []).map((poly) =>
                 poly.map(([gx, gy]) => gridCoordToWgs84(gx, gy, dem, selectedCRS.def, selectedCRS.code))
               ),
+              effectiveThresholdCells: entry.effectiveThresholdCells,
+              autoThresholdAdjusted: Boolean(entry.autoThresholdAdjusted),
             };
           })
         );
@@ -943,7 +960,19 @@ const WatershedAnalysis: React.FC = () => {
         setIsPickingOutletOnMap(false);
         const hydrated = hydrateWorkerWatershed(msg.watershed);
         if (hydrated) {
-          setWatersheds([hydrated]);
+          if (msg.appendMode) {
+            setWatersheds((prev) => {
+              const existingIdx = prev.findIndex((w) => w.id === hydrated.id);
+              if (existingIdx >= 0) {
+                const next = [...prev];
+                next[existingIdx] = hydrated;
+                return next;
+              }
+              return [...prev, hydrated];
+            });
+          } else {
+            setWatersheds([hydrated]);
+          }
           setActiveWatershedId(hydrated.id);
         }
         setStreamTotalFound(msg.streamTotalFound ?? 0);
@@ -1035,10 +1064,15 @@ const WatershedAnalysis: React.FC = () => {
     if (!dem || !preprocessSummary || !workerRef.current) return;
 
     if (streamTraceMode === 'clicked' && clickedLatLng) {
-      setSelectedStreamIds([seg.id]);
+      setSelectedStreamIds((prev) => (prev.includes(seg.id) ? prev : [...prev, seg.id]));
       setSourceKmlName(null);
       setSourceWgs([clickedLatLng.lat, clickedLatLng.lng]);
-      triggerSingleWatershed(clickedLatLng.lat, clickedLatLng.lng, Math.min(snapRadiusM, 30));
+      triggerSingleWatershed(clickedLatLng.lat, clickedLatLng.lng, {
+        customSnapM: Math.min(snapRadiusM, 30),
+        appendMode: true,
+        customId: `${seg.id}_cut`,
+        customLabel: `${seg.label} (Kesit)`,
+      });
       return;
     }
 
@@ -1050,7 +1084,17 @@ const WatershedAnalysis: React.FC = () => {
     triggerStreamsDelineation(nextIds);
   };
 
-  const triggerSingleWatershed = (lat: number, lon: number, customSnapM?: number) => {
+  const triggerSingleWatershed = (
+    lat: number,
+    lon: number,
+    options?: {
+      customSnapM?: number;
+      appendMode?: boolean;
+      customId?: string;
+      customLabel?: string;
+      customColor?: string;
+    }
+  ) => {
     if (!dem || !preprocessSummary || !workerRef.current) return;
     const [gx, gy] = wgs84ToGridCoord(lat, lon, dem, selectedCRS.def, selectedCRS.code);
     if (gx < 0 || gx >= dem.width || gy < 0 || gy >= dem.height) {
@@ -1063,8 +1107,12 @@ const WatershedAnalysis: React.FC = () => {
       type: 'trace_watershed',
       clickX: gx,
       clickY: gy,
-      snapRadiusM: customSnapM ?? snapRadiusM,
+      snapRadiusM: options?.customSnapM ?? snapRadiusM,
       thresholdCells: streamThresholdCells,
+      appendMode: Boolean(options?.appendMode),
+      customId: options?.customId,
+      customLabel: options?.customLabel,
+      customColor: options?.customColor,
     });
   };
 
@@ -1125,6 +1173,8 @@ const WatershedAnalysis: React.FC = () => {
       rationalResult,
       scsResult,
       activeWatershedId: activeWatershed?.id ?? null,
+      showMainExtension,
+      showLongestPath,
     });
 
     const blob = new Blob([kml], { type: 'application/vnd.google-earth.kml+xml' });
@@ -1955,7 +2005,9 @@ const WatershedAnalysis: React.FC = () => {
                   <div className="space-y-1 max-h-40 overflow-y-auto custom-scrollbar pr-1">
                     {orderedStreamList.map((seg) => {
                       const isSel = selectedStreamIds.includes(seg.id);
-                      const matchedWs = watersheds.find((w) => w.id === seg.id);
+                      const matchedWs = watersheds.find(
+                        (w) => w.id === seg.id || w.id === `${seg.id}_cut`
+                      );
                       return (
                         <button
                           key={seg.id}
@@ -2104,6 +2156,18 @@ const WatershedAnalysis: React.FC = () => {
                   <AlertTriangle size={13} className="text-amber-700 shrink-0 mt-0.5" />
                   <span>
                     Havza sınırı DEM kenarına ulaşıyor. Gerçek drenaj alanı daha büyük olabilir.
+                  </span>
+                </div>
+              )}
+
+              {activeWatershed.autoThresholdAdjusted && activeWatershed.effectiveThresholdCells && (
+                <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-2 text-[10px] text-amber-900 flex items-start gap-1.5">
+                  <AlertTriangle size={12} className="text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    Küçük havza için dere eşiği otomatik olarak{' '}
+                    <strong className="font-mono tabular-nums">{streamThresholdCells}</strong> →{' '}
+                    <strong className="font-mono tabular-nums">{activeWatershed.effectiveThresholdCells}</strong>{' '}
+                    hücreye uyarlandı.
                   </span>
                 </div>
               )}
@@ -2595,29 +2659,31 @@ const WatershedAnalysis: React.FC = () => {
                   ));
                 })}
 
-                {/* Tributary Streams (Yan Dereler) across All Watersheds — Amber/Gold */}
-                {basinMode !== 'stream' &&
-                  watersheds.map((ws) => {
+                {/* Tributary Streams (Yan Dereler) across All Watersheds — Subtle beneath stream layer in Dere Bazlı mode */}
+                {watersheds.map((ws) => {
                   const isSelected = ws.id === activeWatershed?.id;
-                  const attachTooltips = totalTribStreamCount <= 350;
+                  const isStreamMode = basinMode === 'stream';
+                  const attachTooltips = !isStreamMode && totalTribStreamCount <= 350;
                   return ws.tributaryStreamsWgs?.map((line, idx) => (
                     <React.Fragment key={`trib-${ws.id}-${idx}`}>
-                      <Polyline
-                        positions={line}
-                        pathOptions={{
-                          color: '#0f172a',
-                          weight: isSelected ? 4.5 : 3.4,
-                          opacity: isSelected ? 0.45 : 0.3,
-                        }}
-                        interactive={false}
-                      />
+                      {!isStreamMode && (
+                        <Polyline
+                          positions={line}
+                          pathOptions={{
+                            color: '#0f172a',
+                            weight: isSelected ? 4.5 : 3.4,
+                            opacity: isSelected ? 0.45 : 0.3,
+                          }}
+                          interactive={false}
+                        />
+                      )}
                       <Polyline
                         positions={line}
                         interactive={attachTooltips}
                         pathOptions={{
                           color: '#f59e0b',
-                          weight: isSelected ? 2.6 : 2.0,
-                          opacity: isSelected ? 0.95 : 0.82,
+                          weight: isStreamMode ? 1.8 : isSelected ? 2.6 : 2.0,
+                          opacity: isStreamMode ? 0.48 : isSelected ? 0.95 : 0.82,
                         }}
                       >
                         {attachTooltips && (
@@ -2633,7 +2699,38 @@ const WatershedAnalysis: React.FC = () => {
                   ));
                 })}
 
-                {/* Main Stem Streams (Ana Dere) across All Watersheds — Cobalt Blue with White Halo */}
+                {/* Main Stem Headwater Extension (Menba Uzantısı · Yamaç Akışı) */}
+                {showMainExtension &&
+                  watersheds.map((ws) => {
+                    const ext = ws.mainStemExtensionWgs;
+                    if (!ext || ext.length < 2) return null;
+                    const isSelected = ws.id === activeWatershed?.id;
+                    const isStreamMode = basinMode === 'stream';
+                    return (
+                      <Polyline
+                        key={`main-ext-${ws.id}`}
+                        positions={ext}
+                        interactive={!isStreamMode}
+                        pathOptions={{
+                          color: '#6366f1',
+                          weight: isStreamMode ? 1.8 : isSelected ? 2.6 : 2.0,
+                          dashArray: '5, 5',
+                          opacity: isStreamMode ? 0.45 : isSelected ? 0.92 : 0.72,
+                        }}
+                      >
+                        {!isStreamMode && (
+                          <Tooltip sticky>
+                            <span className="text-xs font-semibold text-indigo-800">
+                              Menba Uzantısı (Yamaç Akışı)
+                              {watersheds.length > 1 ? ` — ${ws.label}` : ''}
+                            </span>
+                          </Tooltip>
+                        )}
+                      </Polyline>
+                    );
+                  })}
+
+                {/* Main Stem Streams (Ana Kanal · Eşik Üstü) across All Watersheds — Cobalt Blue with White Halo */}
                 {basinMode !== 'stream' &&
                   watersheds.map((ws) => {
                   const isSelected = ws.id === activeWatershed?.id;
@@ -2658,7 +2755,7 @@ const WatershedAnalysis: React.FC = () => {
                       >
                         <Tooltip sticky>
                           <span className="text-xs font-bold text-blue-800">
-                            Ana Dere{watersheds.length > 1 ? ` (${ws.label})` : ''}
+                            Ana Kanal (Eşik Üstü){watersheds.length > 1 ? ` (${ws.label})` : ''}
                           </span>
                         </Tooltip>
                       </Polyline>
@@ -2670,7 +2767,9 @@ const WatershedAnalysis: React.FC = () => {
                 {basinMode === 'stream' &&
                   streamSegments.map((seg) => {
                     const isSelected = selectedStreamIds.includes(seg.id);
-                    const matchedWs = watersheds.find((w) => w.id === seg.id);
+                    const matchedWs = watersheds.find(
+                      (w) => w.id === seg.id || w.id === `${seg.id}_cut`
+                    );
                     const canClickStream = vectorDrawMode === 'none' && !isPickingLocationPoint;
                     const attachTooltips = canClickStream && streamSegments.length <= 350;
                     return (
@@ -2806,7 +2905,7 @@ const WatershedAnalysis: React.FC = () => {
 
               {/* Map Legend Overlay for Delineated Watersheds & Water Bodies */}
               {(watersheds.length > 0 || waterBodies.length > 0) && (
-                <div className="absolute bottom-3 left-3 z-[1050] bg-white/95 backdrop-blur-sm border border-slate-300 rounded-xl shadow-lg px-3 py-2 text-[11px] space-y-1.5 max-w-[235px]">
+                <div className="absolute bottom-3 left-3 z-[1050] bg-white/95 backdrop-blur-sm border border-slate-300 rounded-xl shadow-lg px-3 py-2 text-[11px] space-y-1.5 max-w-[265px]">
                   <div className="font-bold text-slate-900 border-b border-slate-200 pb-1">
                     Harita Lejantı
                   </div>
@@ -2822,17 +2921,12 @@ const WatershedAnalysis: React.FC = () => {
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4 h-1.5 rounded-full bg-blue-600 ring-1 ring-slate-300 shrink-0" />
-                        <span className="text-slate-900 font-semibold">Ana Dere</span>
+                        <span className="text-slate-900 font-semibold">Ana Kanal (Eşik Üstü)</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="w-4 h-1 rounded-full bg-amber-500 shrink-0" />
                         <span className="text-slate-800 font-medium">
-                          Yan Dereler (
-                          {watersheds.reduce(
-                            (sum, w) => sum + (w.tributaryStreamsWgs?.length ?? 0),
-                            0
-                          )}
-                          )
+                          Yan Dereler ({totalTribStreamCount})
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
@@ -2851,16 +2945,36 @@ const WatershedAnalysis: React.FC = () => {
                       </span>
                     </div>
                   )}
-                  {activeWatershed && (
-                    <label className="flex items-center gap-1.5 pt-1 border-t border-slate-200 cursor-pointer text-[10px] text-slate-600">
-                      <input
-                        type="checkbox"
-                        checked={showLongestPath}
-                        onChange={(e) => setShowLongestPath(e.target.checked)}
-                        className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
-                      />
-                      <span>En Uzun Akış Yolunu Göster</span>
-                    </label>
+                  {watersheds.length > 0 && (
+                    <div className="pt-1 border-t border-slate-200 space-y-1">
+                      <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={showMainExtension}
+                          onChange={(e) => setShowMainExtension(e.target.checked)}
+                          className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span className="w-3.5 border-t-2 border-dashed border-indigo-500 shrink-0" />
+                        <span>Menba Uzantısı (Yamaç Akışı)</span>
+                      </label>
+                      {activeWatershed && (
+                        <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={showLongestPath}
+                            onChange={(e) => setShowLongestPath(e.target.checked)}
+                            className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
+                          />
+                          <span className="w-3.5 border-t-2 border-dashed border-pink-600 shrink-0" />
+                          <span>En Uzun Akış Yolu (Talveg · Tc Hesabı)</span>
+                        </label>
+                      )}
+                    </div>
+                  )}
+                  {watersheds.some((w) => w.autoThresholdAdjusted) && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 text-[9.5px] text-amber-900 leading-snug">
+                      Küçük havza(lar)da dere eşiği otomatik olarak düşürüldü.
+                    </div>
                   )}
                 </div>
               )}
@@ -2882,6 +2996,7 @@ const WatershedAnalysis: React.FC = () => {
                 activeWatershedId={activeWatershed?.id ?? null}
                 waterBodies={waterBodies}
                 rawStreamLinesWgs={streamLinesWgs}
+                showMainExtension={showMainExtension}
                 showLongestPath={showLongestPath}
                 onSelectWatershed={(id) => setActiveWatershedId(id)}
               />
